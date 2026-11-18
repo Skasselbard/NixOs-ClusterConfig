@@ -40,6 +40,11 @@ Larger deployments are still possible but massive scaling is not considered in t
 | [Concepts](doc/Concepts.md) | Core concepts: domain hierarchy, filters, services, and the evaluation pipeline |
 | [Contexts](doc/Contexts.md) | Build, Machine, and Scripting contexts explained |
 | [Cluster Services](doc/ClusterServices.md) | How to use and write cluster services |
+| [Service Endpoints](doc/ServiceEndpoints.md) | Endpoint kinds, address and bind selectors, names, cardinality, and visibility |
+| [Node Addresses](doc/NodeAddresses.md) | Node and cluster addresses: declaration, resolution, families, and uniqueness |
+| [Address Providers](doc/AddressProviders.md) | Built-in address providers and how to write one |
+| [Name Providers](doc/NameProviders.md) | Exposed names and how hosts, DNS, and DHCP realize them |
+| [Cluster Networks](doc/ClusterNetworks.md) | Deferred: overlays, VLANs, and generated addresses |
 | [Virtual Machines](doc/VirtualMachines.md) | Defining and managing VMs with the microvm.nix backend |
 | [Extending ClusterConfig](doc/Extensions.md) | How to write cluster modules and extend the configuration |
 | [Command Reference](doc/CommandReference.md) | All generated `nix build` and `nix run` commands |
