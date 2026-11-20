@@ -37,7 +37,7 @@ its input means. Detailed sections follow.
 | `bridge` | node | bridge name | bridge device and its addresses |
 | `inference` | node | interface | one address adopted from the initial configuration |
 | `known` | node, cluster | — | address declared as existing; nothing configured |
-| `reference` | node, cluster | address name | alias with its own metadata |
+| `reference` | node, cluster | address name | alias with its own fields |
 | `keepalived` | node, cluster | VRRP instance | cluster VIP and node VRRP configuration |
 | `nodeAddress` | cluster | node name | copy of one named node address |
 
@@ -180,7 +180,7 @@ clusters.lab.network.known.addresses.api = {
   `interface` in a cluster declaration is an error.
 - **Limits:** the declaration is an assertion. ClusterConfig cannot verify the address, and a
   stale declaration fails at runtime. Use it only for stable addresses. A dynamic DHCP lease
-  is not an address; use a [hostname endpoint](ServiceEndpoints.md#name-backed-endpoints).
+  is not an address; use a [hostname endpoint](ServiceEndpoints.md#hostname-endpoints).
 - **Not in the initial configuration:** a `known` address exists only in the resolved address
   view, so selectors and `inference` that read the initial node configuration do not see it.
 
@@ -201,7 +201,7 @@ machines.node1.network.reference.primary.addresses.public = {
   inside the cluster's `network` block. Cross-scope lookup does not happen; use
   [`nodeAddress`](#nodeaddress) for that.
 - **Resolved:** the same kind and family payloads as the target, with
-  `provider = "reference"` and `input = "<target>"`, plus the alias's own metadata.
+  `provider = "reference"` and `input = "<target>"`, plus the alias's own tags and intents.
 - **One level only:** the target must be produced by a concrete provider (`interface`,
   `bridge`, `inference`, `known`, `keepalived`). A missing target is an error listing the
   available names. Because chains are not allowed, cycles cannot occur and no detection is
@@ -276,7 +276,7 @@ clusters.lab.network.nodeAddress.cp1.addresses.api = {
 - **Address option:** `address`, the name of the address on that node.
 - **Resolved:** `provider = "nodeAddress"`, `input = "<node>"`, with the target's family
   payloads copied. The copy follows later changes such as inference or a node reference.
-- **Metadata:** the cluster address has its own `tags` and `intents`. Visibility defaults to
+- **Fields:** the cluster address has its own `tags` and `intents`. Visibility defaults to
   the target's visibility unless set.
 - **Validation:** the node must exist and must define the named address after node
   resolution. Errors list the node and its available names.
@@ -284,25 +284,19 @@ clusters.lab.network.nodeAddress.cp1.addresses.api = {
 - **No redundancy:** if the node is down, the address is down. See
   [D17](Decisions.md#d17-nodeaddress-promotes-one-node-address).
 
-## Resolution order
+## Resolution
 
 Providers contribute at two points: node modules before the first evaluation, and address
-entries in a single resolution phase. Within that phase the order matters because each step
-reads the previous result:
+entries in a single resolution phase.
 
 1. **Provider node modules** — during cluster transformations, before the first node
-   evaluation. Interface, bridge, and keepalived configuration is added to the nodes that
-   declare the provider, so `networking.interfaces`, `node.ips`, selectors, and `inference`
-   all see it.
-2. **Node addresses** — after the initial evaluation: declarations including `known`,
-   `inference` from the initial configuration, and one-level references.
-3. **Cluster addresses** — `known` declarations, `keepalived` VIPs, and `nodeAddress`
-   copies, which read node addresses.
-4. **Cluster references** — aliases of cluster addresses.
+   evaluation. NixOs configuration is added to the nodes that
+   declare the provider, so downstream phases all see it.
+2. **Address entries** — after the initial evaluation. Addresses are resolved and added to the clusterConfig attrset that is used by service modules.
 
-Resolution runs **once per cluster** and is reused. Providers never read service selection,
-so there is no third contribution point and no ordering dependency on services. See
-[D14](Decisions.md#d14-addresses-resolve-in-one-phase-after-the-initial-evaluation).
+References copy the target's resolved value; they do not re-resolve it or create a different
+address. `nodeAddress` copies one node address into cluster scope. Because neither chains nor
+cycles exist, no ordered sub-pass is required.
 
 ## Writing an address provider
 
@@ -333,8 +327,8 @@ config.extensions.addressProviders.keepalived = {
 | `inputOptions` | options for one input; `null` makes the provider inputless |
 | `addressOptions` | options specific to one address leaf |
 | `node.modules` | NixOS modules for nodes that use the provider, before the first evaluation |
-| `node.resolve` | address entries for one node, after the initial evaluation |
-| `cluster.resolve` | address entries for the cluster, after node addresses |
+| `node.resolve` | address entries for one node, in the single resolution phase |
+| `cluster.resolve` | address entries for the cluster, in the same resolution phase; no ordered sub-pass |
 
 **Input is optional.** `inputOptions` defaults to `{}`: the provider keeps an input level with
 no provider-specific options. Setting it to `null` makes the provider **inputless**; addresses
@@ -353,8 +347,8 @@ participation from services or roles.
 
 **Resolved entries are produced by the framework.** `resolve` returns family payloads plus the
 input when present and, where applicable, the interface. The framework adds `provider`, merges
-`tags` and `intents` from the declaration, groups by kind, and validates uniqueness. Providers
-never write into `clusterConfig` directly.
+`tags` and `intents` from the declaration, groups by kind, and validates namespace uniqueness
+(per node or per cluster). Providers never write into `clusterConfig` directly.
 
 **Rules:**
 

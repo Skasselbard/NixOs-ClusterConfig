@@ -178,6 +178,9 @@ such as `certificates.generate` are supported. See
 ### 3. Service Definitions (`extensions.clusterServices`)
 
 Register new cluster services. See [Cluster Services](ClusterServices.md) for a detailed guide.
+Service definitions may also register endpoint catalogues under
+`extensions.clusterServices.<service>.endpoints`; see
+[Service Endpoints](ServiceEndpoints.md#registering-endpoints-service-maintainers).
 
 ```nix
 {
@@ -191,7 +194,26 @@ Register new cluster services. See [Cluster Services](ClusterServices.md) for a 
 }
 ```
 
-### 4. Transformations (`extensions.transformations`)
+### 4. Name Provider Definitions (`extensions.nameProviders`)
+
+Register a name provider. Name providers use the same service-like options as
+`extensions.clusterServices` where they do not contradict the name model, plus a `filter` and
+a resolved `.names` view. See [Name Providers](NameProviders.md#registering-a-name-provider).
+
+```nix
+{
+  config.extensions.nameProviders.hosts = {
+    defaultModule = import ./hosts.nix;
+    roles = [ "hosts" ];
+    options = { ... };
+    filter = { name, entry, config, clusterConfig }: ...;
+  };
+}
+```
+
+Configure it per cluster under `domain.clusters.<name>.network.nameProviders.hosts`.
+
+### 5. Transformations (`extensions.transformations`)
 
 Add custom transformation functions that run at specific stages of the evaluation pipeline. Each transformation is a function `clusterConfig -> clusterConfig` rewriting the cluster config. For scenarios where the previous extension points are insufficient.
 
@@ -230,6 +252,10 @@ Many extension closures (packages, late config) receive a `{ clusterConfig }` ar
 - `clusterConfig.clusters.<name>.vms.<name>` — VM info (name, fqdn, ips, config, services, host, backend, etc.)
 - `clusterConfig.clusters.<name>.nodes.<name>` — unified node info — contains **both** machines and VMs
 - `clusterConfig.clusters.<name>.services.<name>` — service info with resolved selectors and roles
+- `clusterConfig.clusters.<name>.network.addresses.<kind>.<name>` — resolved node and cluster addresses
+- `clusterConfig.clusters.<name>.network.endpoints.<service>.<name>` — resolved endpoint catalogue
+- `clusterConfig.clusters.<name>.network.names.<fqdn>` — resolved name aggregate
+- `clusterConfig.clusters.<name>.network.nameProviders.<name>` — resolved name-provider config and `.names`
 - `clusterConfig.clusters.this` — points to the current cluster (in node/service contexts)
 - `clusterConfig.clusters.this.machines.this` — points to the current machine (in machine contexts)
 - `clusterConfig.clusters.this.vms.this` — points to the current VM (in VM contexts)
