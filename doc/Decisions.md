@@ -163,7 +163,7 @@ This document records design decisions that are not obvious from the code, in pa
 
 **Consequences:**
 
-- `defaultPort` and per-cluster overrides are the source of truth. The service applies them to its listener.
+- `port` and per-cluster overrides are the source of truth. The service applies them to its listener.
 - Endpoints may read declared options, roles, addresses, and the initial node configuration, but not the final configuration.
 - A direct NixOS override of a port diverges from the endpoint. The service must either reject it or let the merge conflict surface.
 - No condition closure and no late endpoint additions. A genuine late need belongs to `late.config` as tooling data, not to endpoints.
@@ -193,7 +193,7 @@ This document records design decisions that are not obvious from the code, in pa
 
 ## D11: Cardinality is required and selection never falls back
 
-**Decision:** every exposed endpoint has a cardinality (`one` or `many`), validated after resolution. `ip`, `unix`, and `custom` declare it; `hostname` is fixed to `one`. A selector that matches several values where one is required is an error; no consumer or resolver picks a first or arbitrary match.
+**Decision:** every exposed endpoint has a cardinality (`one` or `many`), validated after resolution. Endpoint types declare the cardinality policy: `ip`, `unix`, and extension types require it; `hostname` is fixed to `one`. A selector that matches several values where one is required is an error; no consumer or resolver picks a first or arbitrary match.
 
 **Context:** tag selectors and inference can match several addresses. Consumers need a contract they can rely on without re-checking every producer.
 
@@ -283,7 +283,7 @@ This document records design decisions that are not obvious from the code, in pa
 **Consequences:**
 
 - `bridge`, and later `bond`, `vlan`, and `tap`, are ordinary address providers.
-- Name providers remain a separate concept for a separate payload.
+- Name providers are services that consume `network.names`; they are not address providers.
 
 ## D16: Inference selects exactly one address
 
@@ -343,28 +343,30 @@ This document records design decisions that are not obvious from the code, in pa
 - No role or selector is consulted.
 - Kubernetes and keepalived are reworked independently; no migration mapping is documented.
 
-## D19: Endpoints are type-keyed
+## D19: Endpoints are type-first
 
-**Decision:** an exposed endpoint has exactly one type branch: `ip`, `hostname`, `unix`, or `custom`. There is no `type` field. Common fields (`description`, `required`, `cardinality`, `intents.visibility`) sit at the endpoint level; the branch contains only fields that type uses. `hostname` is fixed to cardinality `"one"` and forbids the field.
+**Decision:** an endpoint is declared as `exposes.<type>.<name>`. The type is part of the attribute path, not a field. Built-in and extension endpoint types are registered under `extensions.endpointTypes.<type>`; an unregistered type has no path and fails during evaluation. The framework contributes common registration fields (`required`, `cardinality`, `description`) and a shared `intents.visibility`; the endpoint type contributes `options.registration`, `options.declaration`, and `options.shared`.
 
-**Context:** a discriminator field allowed meaningless combinations and made every consumer switch on a string. Type-keyed branches let the option system enforce the shape.
+**Context:** a discriminator field and a two-level `options`/`userOnly` split both obscured who may set what. The type path plus three option namespaces makes registration and cluster declaration explicit.
 
 **Reasoning:**
 
-- The branch key is the type; no second source of truth exists.
-- Common fields apply uniformly, while `address`, `bind`, `name`, `path`, and custom options stay type-specific.
-- `custom` is an escape hatch, not a framework behavior.
+- The path names the type without a second source of truth.
+- Extension types and built-ins use the same mechanism; a custom endpoint is just another type.
+- `registration`, `declaration`, and `shared` match the three real audiences.
+- `required` and `cardinality` are service-implementation decisions and never user options.
+- `intents.visibility` is shared: the registration supplies the default, the cluster user may override it.
 
 **Consequences:**
 
-- `name` and `external` are not endpoint types; `hostname` is a distinct name-backed type (D27).
-- Consumers switch on the branch key, not a `type` string.
-- Type-specific validation happens at registration.
-- `custom` endpoints register an `options` tree and a `resolve` function; see D32.
+- `custom` is not a built-in endpoint type; it is documented as an extension example.
+- An endpoint type that is not loaded has no `exposes.<type>` option.
+- `ip.address` and `ip.bind` live in `options.declaration`; an IP endpoint cannot be enabled with `{}`.
+- `hostname` uses `cardinality = "fixed-one"` and has no cardinality field.
 
 ## D20: Bind and targets are independent
 
-**Decision:** endpoint targets are derived from explicit selectors: `address` for `ip`, `path` for `unix`, and a `custom` resolver for `custom`. `bind` describes only what the serving node configures and never creates targets. Bind defaults to the selected node address for `ip`, is required when the address is a cluster address, and is the path for `unix`. A `hostname` endpoint allows only `"any"` or `"loopback"`.
+**Decision:** endpoint targets are derived by the endpoint type resolver from its declaration: `address` and `bind` for `ip`, `path` for `unix`, and type-specific data for extension types. `bind` describes only what the serving node configures and never creates targets. Bind defaults to the selected node address for `ip`, is required when the address is a cluster address, and is the path for `unix`. A `hostname` endpoint allows only `"any"` or `"loopback"`.
 
 **Context:** an earlier `source` field overlapped with cardinality and left `bind = "any"` endpoints without a target.
 
@@ -372,7 +374,8 @@ This document records design decisions that are not obvious from the code, in pa
 
 - Serving and advertising are different questions.
 - Defaulting to `"any"` is less specific and security relevant; defaulting to the selected address is the least-privilege choice.
-- A cluster VIP exists only on the master, so it cannot be a bind default.
+- A cluster VIP exists only on one node, so it cannot be a bind default.
+- Endpoint-level firewall behavior is removed; services own firewall policy.
 
 **Consequences:**
 
@@ -380,6 +383,7 @@ This document records design decisions that are not obvious from the code, in pa
 - An endpoint without a resolvable target is an error.
 - Bind and address may differ for proxies, NAT, or VIPs.
 - D29 constrains bind for local target visibility.
+- `openFirewall` is not part of the endpoint schema.
 
 ## D21: Endpoints carry no tags
 
@@ -389,14 +393,14 @@ This document records design decisions that are not obvious from the code, in pa
 
 **Reasoning:**
 
-- An endpoint is identified by service and name; consumers do not search by tag.
+- An endpoint is identified by service, type, and name; consumers do not search by tag.
 - Tags on endpoints would duplicate the address selectors.
 - `visibility` already covers the structured intent consumers filter on.
 
 **Consequences:**
 
 - No endpoint tags in declarations or resolved endpoints.
-- Address selectors carry tag filters.
+- Address selectors carry tag filters for node and cluster addresses.
 - Endpoint tags are additive later, only with a consumer.
 
 ## D22: References are one level
@@ -417,68 +421,70 @@ This document records design decisions that are not obvious from the code, in pa
 - A missing target is an error.
 - Two names for one address are expressed as two references to the same concrete address.
 
-## D23: IP endpoint names are derived and optional
+## D23: Endpoint names are derived, typed, and optional
 
-**Decision:** every `ip` endpoint exposes a canonical name by default: `<prefix>.<service>.<cluster>.<suffix>`, with the prefix defaulting to the endpoint name. `prefix = null` gives the service FQDN, and `canonical = false` removes the canonical name. `aliases` may exist independently, so `canonical = false` with aliases yields only those aliases.
+**Decision:** endpoint types return `names` keyed by name type. Built-in `ip` and `hostname` produce `dns` names. `ip` exposes a canonical name by default: `<prefix>.<service>.<cluster>.<suffix>`, with the prefix defaulting to the endpoint name. `prefix = null` gives the service FQDN, and `canonical = false` removes the canonical name. `aliases` may exist independently.
 
-**Context:** a name-only endpoint was briefly considered as a keyword on `ip`; TLS, clients, and runtime-addressed nodes need names. The original `enable` flag became ambiguous once aliases could outlive the canonical name.
+**Context:** a name-only endpoint was briefly considered as a keyword on `ip`; TLS, clients, and runtime-addressed nodes need names. Typing names leaves room for non-DNS names.
 
 **Reasoning:**
 
-- For `ip` endpoints, a name always has the endpoint's addresses behind it, so name providers have data to realize.
-- One model covers name exposure for address-backed endpoints; name-only endpoints use `hostname` (D27).
-- `canonical` names exactly the derived name; aliases are independent names with the same targets.
-- Opting out keeps address-only endpoints possible.
+- A name type is not an endpoint type; `dns` is the current name type.
+- For `ip` endpoints, names always have the endpoint's addresses behind them.
+- One model covers name exposure for address-backed endpoints; name-only endpoints use `hostname`.
+- `canonical` names exactly the derived name; aliases are independent entries with the same targets.
 
 **Consequences:**
 
-- `network.names` aggregates names cluster-wide.
-- Duplicate names within a service aggregate addresses; disjoint address sets warn.
+- `network.names.<nameType>.<fqdn>` is the aggregate path.
+- Duplicate canonical names within a service aggregate addresses; disjoint address sets warn.
 - Invalid DNS names are evaluation errors.
 - A disabled canonical name leaves aliases, or no names if none are defined.
-- Aliases are full FQDNs and have no chains (D33).
+- Alias entries are complete and have `aliasOf`.
 
-## D24: Requirements are typed declarations; clusters bind them
+## D24: Requirements use explicit endpoint types
 
-**Decision:** `requires` and `wants` declare only a requirement type: `network`, `unix`, or `custom`. They do not name a service, endpoint, address, name, or port. The cluster user binds each requirement to an internal exposed endpoint or, for `network`, an external `{ name; port; }` or `{ address; port; }`. `requires` must be bound; `wants` may be `null`.
+**Decision:** `requires` and `wants` declare `types`, an optional `cardinality`, and an optional `external` flag. They do not name a service, endpoint, address, or port, and they do not use capability names. The cluster user binds each requirement to an internal endpoint with `{ service; type; endpoint; }` or, when `external = true`, to an external name/address plus port. `requires` must be bound; `wants` may be `null`.
 
-**Context:** service authors need to consume endpoints, but the choice of producer is a cluster decision. Custom endpoints make the distinction necessary because only a producer can register `options` and `resolve`.
+**Context:** a fixed `network`/`unix`/`custom` requirement kind cannot describe extension endpoint types. A capability layer would duplicate the explicit type contract.
 
 **Reasoning:**
 
-- The service author knows what kind of dependency it can use; the cluster user knows which service provides it.
-- `network` accepts both `ip` and `hostname`, so IP and name are interchangeable at the dependency boundary.
-- External bindings keep dependencies on unmanaged services explicit.
-- A common dependency envelope gives consumers the same `.targets` shape regardless of producer.
+- The service author knows which endpoint types it can consume; the cluster user knows the producer.
+- A list such as `[ "ip" "hostname" ]` makes accepted types explicit and validates the binding type directly.
+- `external` is a requirement property because an external target has no endpoint type.
+- A common dependency envelope gives consumers the same `.targets` shape.
 
 **Consequences:**
 
-- `requires`/`wants` are markers, not endpoint definitions; only `exposes` defines `options`/`resolve` for custom.
-- External bindings only satisfy `network`; `unix` and `custom` are internal-only.
+- A binding type not in `types` is an error.
+- Every type in `types` must be registered.
+- External bindings are allowed only when `external = true`.
 - External bindings have cardinality one, are never published, and never warn.
 - `wants` degrades to `null` only when unbound or absent; a bound but broken endpoint is an error.
 - External bindings do not appear in `network.names`.
 
-## D25: Name providers are part of the model
+## D25: Names are enabled by service providers
 
-**Decision:** hosts and DNS are name providers. They consume `network.names` with full resolved endpoint and address objects. Managed and unmanaged entries are aggregated; providers realize only managed entries. A name’s aggregate visibility is the minimum across contributing endpoints. Providers declare filters, multiple providers may realize one name, and an unmatched managed name warns and stays inert.
+**Decision:** name providers are normal cluster services with `extensions.clusterServices.<svc>.names.provide.<nameType>`. `names.provide` defaults to `null`; a non-null filter makes the service a name provider for that name type. The framework generates `network.nameProviders.<svc>` as a read-only view with the service’s selectors, roles, and filtered `names.<nameType>`. There is no separate name-provider registry and no `node.nameProviders`.
 
-**Context:** names need a realization mechanism; the current hosts-based static DNS is the first provider. DHCP may feed DNS through DDNS; broader cluster networks stay deferred.
+**Context:** hosts and DNS providers need the full service interface: selectors, roles, modules, packages, and late config. A second registry would duplicate all of it.
 
 **Reasoning:**
 
-- Hosts and DNS are different realization systems; one provider cannot serve both.
-- Full objects in the aggregate avoid a second lookup and keep provider data complete.
-- The minimum visibility prevents a public name from publishing a cluster-only address.
-- A warning distinguishes a configuration gap from an intentionally external name.
+- Reusing services makes the pipeline and extension surface smaller.
+- `names.provide.<type>` makes the name type explicit and avoids a global filter.
+- `network.nameProviders` restores the association with the cluster network.
+- Nix lazy evaluation supports a DAG from names to provider filters to final node modules; no fixpoint is required.
 
 **Consequences:**
 
-- `simple-dns` becomes the hosts provider.
-- Unmanaged `hostname` endpoints are visible in `network.names` but do not warn.
-- External dependency bindings are excluded from warnings.
-- Name providers do not realize `hostname` endpoints; those names are literal and external (D27).
-- Provider placement and contract are defined by D31.
+- `names.provide` is registration-only; service options remain under `options`.
+- Name providers appear in `node.services` and reuse service selection, modules, packages, and late config.
+- A provider that only writes artifacts uses `selectors = [ ]`.
+- A filter must not read its own `network.nameProviders` view.
+- Unmanaged `hostname` names are visible but never warned about.
+
 
 ## D26: Known addresses are declared facts
 
@@ -502,25 +508,25 @@ This document records design decisions that are not obvious from the code, in pa
 
 ## D27: Hostname endpoints are name-backed and unmanaged
 
-**Decision:** `hostname` is a name-backed exposed endpoint. It requires a literal `hostname` and `defaultPort`, permits optional literal `aliases`, forbids `address`, the derived `name` submodule, and `path`, allows only `bind = "any" | "loopback"`, and is fixed to cardinality `one` without declaring it. Its serving nodes are the service-selected nodes. Its names are aggregated as unmanaged.
+**Decision:** `hostname` is a name-backed exposed endpoint. It requires a literal `hostname` and `port`, permits optional literal `aliases`, forbids `address`, the derived `name` submodule, and `path`, allows only `bind = "any" | "loopback"`, and is fixed to cardinality `one` without declaring it. Its serving nodes are the service-selected nodes. Its names are aggregated as unmanaged `dns` names.
 
-**Context:** some services are reachable only by name; no evaluable address exists. Overloading `address` with `"none"`/`"dynamic"`/`"external"` would make the type-keyed `ip` branch inaccurate and mix three semantics.
+**Context:** some services are reachable only by name; no evaluable address exists. Overloading `address` with `"none"`/`"dynamic"`/`"external"` would make the type-first `ip` path inaccurate and mix three semantics.
 
 **Reasoning:**
 
 - The target shape being similar to an ip target is fine: the type governs declaration and guarantees, not structural uniqueness.
 - A literal hostname is honest: we cannot realize a name if it cannot be backed with an address.
 - A fixed one cardinality should not be configurable.
-- Service-selected nodes give `openFirewall` a meaning and are the hook for a future dynamic name provider.
+- Service-selected nodes give `bind` a meaning; the name is still provided externally.
 - Visible unmanaged entries help users and tooling see all endpoint names.
 
 **Consequences:**
 
-- The branch resolves to `hostname`, optional `aliases`, `port`, `bind`, and `targets`; resolved `cardinality = "one"`.
-- The names are added to `network.names` with `managed = false`.
+- The endpoint resolves to `hostname`, `aliases`, `port`, `bind`, `targets`, and unmanaged `dns` names.
 - Name providers do not realize it and do not warn.
-- `openFirewall` opens `port` on service-selected nodes; it is an error with `bind = "loopback"`.
+- The service implementation owns firewall behavior.
 - Dynamic, Hive-managed names are deferred (D28).
+
 
 ## D28: Dynamic name-backed endpoints are deferred
 
@@ -536,7 +542,7 @@ This document records design decisions that are not obvious from the code, in pa
 
 **Consequences:**
 
-- No `address = "dynamic"` or dynamic branch in this iteration.
+- No `address = "dynamic"` or dynamic endpoint type in this iteration.
 - `hostname` endpoints produce no unrealized-name warnings.
 - Runtime-backed names are recorded as an open issue.
 
@@ -585,63 +591,79 @@ Mixed local and non-local targets on one node are an error because one bind cann
 - Dynamic service names need a DNS/DDNS integration and endpoint-to-node association (D28).
 - Node-level runtime names remain future work.
 
-## D31: Name providers are service-like providers under `network.nameProviders`
 
-**Decision:** name providers are configured at `clusters.<c>.network.nameProviders.<name>`, with a registration under `extensions.nameProviders.<name>`. They mirror cluster services where the two do not contradict: `defaultModule`, `roles`, `options`, `packages`, `late.config`, `selectors`, generated `roles`, `definition`, and `extraConfig`. They add a `filter` that selects the managed names they realize and a resolved `.names` view.
+## D31: Endpoint types are extension types
 
-**Context:** name providers may need roles and node selection, like services, but their payload is names, not service endpoints.
+**Decision:** endpoint types are registered under `extensions.endpointTypes.<type>`. Built-in `ip`, `hostname`, and `unix` use the same mechanism. A type definition provides `options`, a cardinality policy, and a `resolve` function; there is no built-in `custom` type. A missing endpoint type removes its `exposes.<type>` path and fails during evaluation.
 
-**Reasoning:**
-
-- Roles and selectors require the service option surface.
-- A separate registry keeps name realization next to `network.names`.
-- A filter and provider-local `.names` view are needed for realization and warnings.
-- Provider-specific options belong in `options`, not in framework fields.
-
-**Consequences:**
-
-- Name providers are not registered under `extensions.clusterServices`.
-- `selectors` is generated like a service.
-- Presence of `network.nameProviders.<name>` activates the provider; there is no separate enable flag.
-- Provider filters determine warnings for managed names (D25).
-
-## D32: Custom endpoints use options and a resolver
-
-**Decision:** an exposed `custom` endpoint registers an `options` tree and a `resolve` function. `options` defines what the cluster user may configure under `custom`; `resolve` returns an attrset containing a `targets` list. The framework wraps the result in the common resolved endpoint envelope and validates cardinality.
-
-**Context:** custom endpoints need service-defined configuration and target data, but the framework cannot know their shape. A fixed `target` attrset was too limited and had no configuration contract.
+**Context:** the earlier fixed `custom` type made one escape hatch special and could not support new dependencies or name types.
 
 **Reasoning:**
 
-- `options` matches the extension option-tree pattern used by cluster services.
-- `resolve` keeps custom transformation with the service that owns the contract.
-- A required `targets` list gives discovery, cardinality, and dependency code a uniform shape.
-- Additional resolver fields can be passed through under `custom` without framework interpretation.
+- A registry makes the built-in types a proof of concept for external extensions.
+- A missing type is a normal option-path error.
+- Type-specific dependencies, names, and targets become possible without framework changes.
 
 **Consequences:**
 
-- Only `exposes.<name>.custom` has `options` and `resolve`; `requires`/`wants` are markers (D24).
-- Custom targets are finite, serializable data; no functions or derivations.
-- External custom bindings are not supported.
-- Custom endpoints create no ip addresses or names.
+- Custom endpoint documentation is an extension example, not a built-in type.
+- Endpoint type definitions are evaluated before service endpoint options are generated.
+- Endpoint types can return targets and names.
 
-## D33: Name aliases are first-class
+## D32: Endpoint type options are split by audience
 
-**Decision:** an `ip` endpoint may declare full-FQDN aliases in addition to its canonical name. `canonical = false` disables only the derived canonical name; aliases still exist. Aliases have no chains and inherit the effective visibility of their endpoints.
+**Decision:** an endpoint type declares `options.registration`, `options.declaration`, and `options.shared`. `registration` is service-maintainer-only, `declaration` is cluster-user-only, and `shared` is set by registration as defaults and overridable by the cluster user. Framework common fields add `required`, `cardinality`, and `description` as registration-only; `intents.visibility` is shared and user-overridable.
 
-**Context:** `enable = false` originally removed all names. Once aliases existed, that meaning was ambiguous, so the canonical name and aliases need independent controls.
+**Context:** a two-way `options`/`userOnly` split could not cleanly express fields that are neither global nor user-only, and it mixed registration and declaration.
 
 **Reasoning:**
 
-- A canonical name is derived; aliases are explicit names for the same target set.
-- Full FQDNs avoid ambiguity about the cluster suffix.
-- No chains keep DNS realization and hosts entries simple.
-- Independent controls allow only-alias configurations.
+- The namespaces match the real audiences.
+- `ip.address` and `ip.bind` are naturally declaration-only.
+- `ip.port`, `ip.name`, and `ip.protocol` are shared with registration defaults.
+- `required` and `cardinality` remain service-implementation decisions.
 
 **Consequences:**
 
-- `enable` is replaced by `canonical`.
-- `canonical = false` with aliases yields only aliases; with no aliases it yields no names.
-- Alias entries in `network.names` carry `aliasOf`; they use `aliasOf = null` when no canonical name exists.
-- Alias collisions are errors; there are no per-alias provider overrides.
-- Providers may realize aliases as CNAMEs, duplicate records, or hosts names.
+- The user cannot set `required`, `cardinality`, or `description`.
+- The user can override visibility and shared settings.
+- An IP endpoint cannot be enabled with `{}` because `address` is declaration-only.
+
+## D33: Name aggregates are typed and complete
+
+**Decision:** names are aggregated as `network.names.<nameType>.<fqdn>`. The aggregate is a complete flat list of canonical names, aliases, and standalone aliases. Canonical entries keep `aliases` as navigation references; alias entries carry `aliasOf`. Name providers process the flat list and ignore the `aliases` field, so each FQDN is realized once.
+
+**Context:** a canonical-only list hid aliases, while expanding aliases from canonical entries duplicated realization and made provider filters inconsistent.
+
+**Reasoning:**
+
+- A complete flat list is the simplest provider input.
+- `aliases` remains useful for consumers without duplicating provider work.
+- A name type leaves room for non-DNS names.
+- Visibility is the minimum across contributing endpoints.
+
+**Consequences:**
+
+- `network.names.dns` is the current aggregate.
+- Name providers receive alias entries directly.
+- `hostname` names are unmanaged entries.
+- Alias-only names have `kind = "standalone"` and `aliasOf = null`.
+
+## D34: Address-provider resolution is per provider input
+
+**Decision:** address-provider `resolve` runs once per provider input, not once per address. It receives `providerConfig`, which contains the input options and its `addresses`. `node.modules` receives the same `providerConfig`. `node.resolve` also receives the initial node configuration; `cluster.resolve` receives the cluster config. Each resolver returns an `addresses` attrset keyed by address name.
+
+**Context:** the earlier signature did not show how a provider sees its input or address leaves, and a per-address callback would lack the complete device configuration.
+
+**Reasoning:**
+
+- Providers often need all addresses of an input to configure one device or service.
+- `node.modules` and `resolve` should see the same declaration.
+- The framework can still own names, tags, intents, and uniqueness.
+
+**Consequences:**
+
+- `node.modules` parameter list includes `providerConfig`.
+- Inputless providers receive the provider root as `providerConfig`.
+- `resolve` returns named address entries rather than one entry per callback.
+- References and `nodeAddress` remain one level only.

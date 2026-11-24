@@ -23,7 +23,7 @@ The network namespace contains related but distinct things:
 | Concept | Scope | Produced by |
 | --- | --- | --- |
 | address | node or cluster | an address provider |
-| name | cluster | a [name provider](NameProviders.md) derived from endpoints |
+| name | cluster | a name-provider service consuming endpoint names |
 
 
 ## Builtin address provider catalogue
@@ -248,8 +248,8 @@ The shared input name is what links the cluster VIP to the participating nodes.
   by the virtual router.
 - **Address options:** the VIP family payloads.
 - **Writes:** `services.keepalived.vrrpInstances.<input>` on participating nodes.
-- **Priority:** explicit, or assigned deterministically among the declaring nodes in
-  declaration order.
+- **Priority:** explicit, or assigned deterministically from sorted node names. Nix attribute
+  order is not source order, so declaration order is never used.
 - **Virtual router ID:** explicit per instance and in the VRRP range. It is never derived from
   the input name or from the priority.
 - **Resolved:** the VIP becomes a cluster address with `provider = "keepalived"`. The node
@@ -290,9 +290,9 @@ Providers contribute at two points: node modules before the first evaluation, an
 entries in a single resolution phase.
 
 1. **Provider node modules** — during cluster transformations, before the first node
-   evaluation. NixOs configuration is added to the nodes that
-   declare the provider, so downstream phases all see it.
-2. **Address entries** — after the initial evaluation. Addresses are resolved and added to the clusterConfig attrset that is used by service modules.
+   evaluation. NixOS configuration is added to the nodes that declare the provider, so
+   downstream phases all see it.
+2. **Address entries** — after the initial evaluation. Node and cluster addresses, are resolved and added to the `clusterConfig` viewed by service modules.
 
 References copy the target's resolved value; they do not re-resolve it or create a different
 address. `nodeAddress` copies one node address into cluster scope. Because neither chains nor
@@ -312,12 +312,21 @@ config.extensions.addressProviders.keepalived = {
   addressOptions = { ... };    # options at <provider>.<input>.addresses.<name>
 
   node = {
-    modules = { clusterConfig, nodeName }: [ ... ];
-    resolve = { clusterConfig, nodeName, nodeConfig }: { ... };
+    modules = { clusterConfig, nodeName, providerConfig }: [ ... ];
+    resolve = {
+      clusterConfig,
+      nodeName,
+      nodeConfig,
+      providerConfig,
+    }: {
+      addresses = { ... };
+    };
   };
 
   cluster = {
-    resolve = { clusterConfig }: { ... };
+    resolve = { clusterConfig, providerConfig }: {
+      addresses = { ... };
+    };
   };
 };
 ```
@@ -327,14 +336,19 @@ config.extensions.addressProviders.keepalived = {
 | `inputOptions` | options for one input; `null` makes the provider inputless |
 | `addressOptions` | options specific to one address leaf |
 | `node.modules` | NixOS modules for nodes that use the provider, before the first evaluation |
-| `node.resolve` | address entries for one node, in the single resolution phase |
-| `cluster.resolve` | address entries for the cluster, in the same resolution phase; no ordered sub-pass |
+| `node.resolve` | address entries for one node and one provider input, in the single resolution phase |
+| `cluster.resolve` | address entries for the cluster and one provider input, in the same phase |
+
+`resolve` runs **once per provider input**, not once per address. `providerConfig` contains
+the input-level options and its `addresses` attribute. For an inputless provider such as
+`known`, it is the provider root config. The provider iterates its addresses and returns an
+`addresses` attrset keyed by address name.
 
 **Input is optional.** `inputOptions` defaults to `{}`: the provider keeps an input level with
 no provider-specific options. Setting it to `null` makes the provider **inputless**; addresses
-are then declared at `network.<provider>.addresses.<name>`, `resolve` receives `input = null`,
-and the resolved entry has `input = null`. `known` is the first such provider. Omitting
-`inputOptions` never means inputless.
+are then declared at `network.<provider>.addresses.<name>`, the resolved entry has
+`input = null`, and `providerConfig` is the provider root. `known` is the first such provider.
+Omitting `inputOptions` never means inputless.
 
 **Scope is inferred** from the branches. A `node` branch supports node scope, a `cluster`
 branch supports cluster scope; `keepalived` has both, `interface` has only `node`, and
@@ -345,10 +359,10 @@ declare the provider. A provider that needs configuration on a subset of nodes m
 node branch and let the user declare it there, as `keepalived` does. It must not derive
 participation from services or roles.
 
-**Resolved entries are produced by the framework.** `resolve` returns family payloads plus the
-input when present and, where applicable, the interface. The framework adds `provider`, merges
-`tags` and `intents` from the declaration, groups by kind, and validates namespace uniqueness
-(per node or per cluster). Providers never write into `clusterConfig` directly.
+**Resolved entries are produced by the framework.** Each `resolve` returns an `addresses`
+attrset keyed by address name. The framework adds `provider`, merges `tags` and `intents` from
+the declaration, groups by kind, and validates namespace uniqueness (per node or per cluster).
+Providers never write into `clusterConfig` directly.
 
 **Rules:**
 
@@ -356,8 +370,8 @@ input when present and, where applicable, the interface. The framework adds `pro
 - `node.resolve` receives the **initial** node configuration. Never read the final
   configuration; the modules that produce it consume the addresses.
 - Never read service roles, selectors, or endpoints.
-- An inputless provider declares addresses directly under the provider and receives
-  `input = null`; it must not expect an input name.
+- An inputless provider declares addresses directly under the provider; its `providerConfig`
+  is the provider root and it must not expect an input name.
 - Every error names the declaration location and the candidates that caused it.
 - References are framework-owned and one level only. A provider that aliases addresses does
   not implement chains or cycle handling.
@@ -370,7 +384,7 @@ providers.
 
 Address providers stop at evaluable addresses. Naming is a separate concern:
 
-- DNS and hosts entries are [name providers](NameProviders.md).
+- DNS and hosts are [name-provider services](NameProviders.md), not address providers.
 - DHCP assigns runtime addresses and may feed a DNS provider through DDNS; it is neither an
   address provider nor a config-time name provider.
 - A DHCP reservation with a stable address can be a `known` address; a dynamic lease is a
@@ -383,4 +397,4 @@ Address providers stop at evaluable addresses. Naming is a separate concern:
 - [Node Addresses](NodeAddresses.md) — the declaration and resolved shapes.
 - [Service Endpoints](ServiceEndpoints.md) — the consumer side.
 - [Name Providers](NameProviders.md) — names for endpoints and runtime-addressed nodes.
-- [Decisions](Decisions.md) — D7, D10, D13–D18, D22, D26, D30.
+- [Decisions](Decisions.md) — D7, D10, D13–D18, D22, D26, D30, D34.

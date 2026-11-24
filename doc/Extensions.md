@@ -181,6 +181,8 @@ Register new cluster services. See [Cluster Services](ClusterServices.md) for a 
 Service definitions may also register endpoint catalogues under
 `extensions.clusterServices.<service>.endpoints`; see
 [Service Endpoints](ServiceEndpoints.md#registering-endpoints-service-maintainers).
+A service becomes a name provider by setting
+`extensions.clusterServices.<service>.names.provide.<nameType>`.
 
 ```nix
 {
@@ -194,24 +196,26 @@ Service definitions may also register endpoint catalogues under
 }
 ```
 
-### 4. Name Provider Definitions (`extensions.nameProviders`)
+### 4. Endpoint Types (`extensions.endpointTypes`)
 
-Register a name provider. Name providers use the same service-like options as
-`extensions.clusterServices` where they do not contradict the name model, plus a `filter` and
-a resolved `.names` view. See [Name Providers](NameProviders.md#registering-a-name-provider).
+Register a new endpoint type. Built-in `ip`, `hostname`, and `unix` use the same mechanism.
+An endpoint type defines `options.registration`, `options.declaration`, `options.shared`, a
+cardinality policy, and a resolver. See
+[Service Endpoints](ServiceEndpoints.md#endpoint-type-interface).
 
 ```nix
 {
-  config.extensions.nameProviders.hosts = {
-    defaultModule = import ./hosts.nix;
-    roles = [ "hosts" ];
-    options = { ... };
-    filter = { name, entry, config, clusterConfig }: ...;
+  config.extensions.endpointTypes.metrics = {
+    options = {
+      registration = { ... };
+      declaration = { ... };
+      shared = { ... };
+    };
+    cardinality = "declared";
+    resolve = { endpoint, service, cluster, clusterConfig }: { ... };
   };
 }
 ```
-
-Configure it per cluster under `domain.clusters.<name>.network.nameProviders.hosts`.
 
 ### 5. Transformations (`extensions.transformations`)
 
@@ -253,9 +257,9 @@ Many extension closures (packages, late config) receive a `{ clusterConfig }` ar
 - `clusterConfig.clusters.<name>.nodes.<name>` — unified node info — contains **both** machines and VMs
 - `clusterConfig.clusters.<name>.services.<name>` — service info with resolved selectors and roles
 - `clusterConfig.clusters.<name>.network.addresses.<kind>.<name>` — resolved node and cluster addresses
-- `clusterConfig.clusters.<name>.network.endpoints.<service>.<name>` — resolved endpoint catalogue
-- `clusterConfig.clusters.<name>.network.names.<fqdn>` — resolved name aggregate
-- `clusterConfig.clusters.<name>.network.nameProviders.<name>` — resolved name-provider config and `.names`
+- `clusterConfig.clusters.<name>.network.endpoints.<service>.<type>.<name>` — resolved endpoint catalogue
+- `clusterConfig.clusters.<name>.network.names.<nameType>.<fqdn>` — resolved name aggregate
+- `clusterConfig.clusters.<name>.network.nameProviders.<service>` — read-only name-provider view with filtered names
 - `clusterConfig.clusters.this` — points to the current cluster (in node/service contexts)
 - `clusterConfig.clusters.this.machines.this` — points to the current machine (in machine contexts)
 - `clusterConfig.clusters.this.vms.this` — points to the current VM (in VM contexts)

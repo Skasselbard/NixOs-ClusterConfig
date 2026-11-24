@@ -129,11 +129,11 @@ Every leaf carries framework-owned fields and provider-owned options. The split 
 because consumers rely on the framework fields, while the provider knows how the address is
 built.
 
-| Field | Owner | Meaning |
-| --- | --- | --- |
-| `tags` | framework | free-form classification used by endpoint selectors |
-| `intents` | framework | structured semantics, currently `visibility` |
-| provider options | provider | everything else |
+| Field | Owner | Default | Meaning |
+| --- | --- | --- | --- |
+| `tags` | framework | `[ ]` | free-form classification used by endpoint selectors |
+| `intents.visibility` | framework | `"cluster"` | structured semantics; see below |
+| provider options | provider | provider-defined | everything else |
 
 `ipv4` and `ipv6` are **provider options**, not part of the framework contract:
 
@@ -265,6 +265,9 @@ them and to record what an address is for. `intents.visibility` is that structur
 | `site` | the local network |
 | `public` | arbitrary external clients |
 
+The ordering is `loopback < node < cluster < site < public`. The default is `"cluster"`.
+Name aggregates use the minimum across contributing endpoints.
+
 Consumers use it for selection and validation. Endpoint bind validation is the current narrow
 exception: a target with `loopback` or `node` visibility constrains the bind, as described in
 [Service Endpoints](ServiceEndpoints.md#address-and-bind-selectors). Name providers also use
@@ -319,4 +322,4 @@ reads the same shape whether it came from an interface, a bridge, inference, or 
 - [Address Providers](AddressProviders.md) — how each address is produced.
 - [Service Endpoints](ServiceEndpoints.md) — the consumer side.
 - [Name Providers](NameProviders.md) — names for endpoints and runtime-addressed nodes.
-- [Decisions](Decisions.md) — D6, D10, D14, D17, D22, D26, D29, D30.
+- [Decisions](Decisions.md) — D6, D10, D14, D17, D22, D26, D29, D30, D31, D34.
