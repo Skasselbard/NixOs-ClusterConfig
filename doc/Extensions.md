@@ -199,25 +199,54 @@ A service becomes a name provider by setting
 ### 4. Endpoint Types (`extensions.endpointTypes`)
 
 Register a new endpoint type. Built-in `ip`, `hostname`, and `unix` use the same mechanism.
-An endpoint type defines `options.registration`, `options.declaration`, `options.shared`, a
-cardinality policy, and a resolver. See
-[Service Endpoints](ServiceEndpoints.md#endpoint-type-interface).
+An endpoint type defines an `expose` schema, a `dependency` schema, a cardinality policy, and
+a resolver. See [Service Endpoints](ServiceEndpoints.md#endpoint-type-interface).
 
 ```nix
 {
   config.extensions.endpointTypes.metrics = {
-    options = {
-      registration = { ... };
-      declaration = { ... };
-      shared = { ... };
+    expose = {
+      options = {
+        registration = { ... };
+        declaration = { ... };
+        shared = { ... };
+      };
+      resolve = { endpoint, service, cluster, clusterConfig }: { ... };
+    };
+    dependency = {
+      options = { ... };
+      external = { options = { ... }; };
     };
     cardinality = "declared";
-    resolve = { endpoint, service, cluster, clusterConfig }: { ... };
   };
 }
 ```
 
-### 5. Transformations (`extensions.transformations`)
+### 5. Name Types (`extensions.nameTypes`)
+
+Register a name type. Built-in `dns` defines the flat fields of a DNS name entry. A name type
+defines its resolved entry schema; entries are flat in `network.names.<nameType>`. See
+[Name Providers](NameProviders.md#name-types).
+
+```nix
+{
+  config.extensions.nameTypes.dns = {
+    options = {
+      canonical = lib.mkOption { type = lib.types.bool; };
+      aliases = lib.mkOption {
+        type = lib.types.listOf lib.types.str;
+        default = [ ];
+      };
+      aliasOf = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+      };
+    };
+  };
+}
+```
+
+### 6. Transformations (`extensions.transformations`)
 
 Add custom transformation functions that run at specific stages of the evaluation pipeline. Each transformation is a function `clusterConfig -> clusterConfig` rewriting the cluster config. For scenarios where the previous extension points are insufficient.
 

@@ -47,15 +47,31 @@ providers read endpoints. Neither addresses nor names read services.
 Endpoints are **type-first**:
 
 ```nix
+# Service-maintainer registration
 exposes.ip.api = {
   required = true;
   cardinality = "one";
   intents.visibility = "cluster";
 
-  address = {
-    node = "primary";
-  };
+  protocol = "tcp";
+  scheme = "https";
   port = 6443;
+  name = {
+    canonical = true;
+    prefix = "api";
+    aliases = [ "k8s-api.lab.example.com" ];
+  };
+};
+```
+
+```nix
+# Cluster declaration
+services.kubernetes.endpoints.exposes.ip.api = {
+  address = { node = "primary"; };
+  bind = { mode = "any"; };
+
+  port = 8443;                    # shared override
+  intents.visibility = "site";    # shared override
 };
 ```
 
@@ -82,49 +98,72 @@ evaluation.
 
 ## Endpoint type interface
 
-An endpoint type declares three option namespaces, a cardinality policy, and a resolver:
+An endpoint type declares the shape of an exposed endpoint and the shape of a dependency
+binding:
 
 ```nix
 config.extensions.endpointTypes.ip = {
-  options = {
-    registration = {
-      # service-maintainer-only fields
+  expose = {
+    options = {
+      registration = {
+        # service-maintainer-only fields
+      };
+
+      declaration = {
+        # cluster-user-only fields
+        address = mkOption { type = addressSelector; };
+        bind = mkOption { type = nullOr bindSelector; default = null; };
+      };
+
+      shared = {
+        # registration supplies defaults; the cluster user may override
+        name = mkOption { type = nameOptions; default = { }; };
+        protocol = mkOption { type = enum [ "tcp" "udp" ]; default = "tcp"; };
+        scheme = mkOption { type = nullOr str; default = null; };
+        port = mkOption { type = nullOr port; default = null; };
+      };
     };
 
-    declaration = {
-      # cluster-user-only fields
-      address = mkOption { type = addressSelector; };
-      bind = mkOption { type = nullOr bindSelector; default = null; };
+    resolve = {
+      endpoint,       # merged common fields plus type options
+      service,        # service definition and resolved selectors/roles
+      cluster,        # current cluster config
+      clusterConfig,  # complete pre-resolution cluster config
+    }: {
+      targets = [ ... ];
+      names = { ... };
+    };
+  };
+
+  dependency = {
+    # Fields allowed directly inside requires.<name>.<type> and
+    # wants.<name>.<type>, besides the framework service/endpoint fields.
+    options = {
+      # type-specific dependency settings
     };
 
-    shared = {
-      # registration supplies defaults; the cluster user may override
-      name = mkOption { type = nameOptions; default = { }; };
-      protocol = mkOption { type = enum [ "tcp" "udp" ]; default = "tcp"; };
-      port = mkOption { type = nullOr port; default = null; };
+    # Shape of requires.<name>.<type>.external
+    external = {
+      options = {
+        name = mkOption { type = nullOr str; default = null; };
+        address = mkOption { type = nullOr str; default = null; };
+        port = mkOption { type = port; };
+      };
     };
   };
 
   # "declared" or "fixed-one"
   cardinality = "declared";
-
-  resolve = {
-    endpoint,       # merged common fields plus type options
-    service,        # service definition and resolved selectors/roles
-    cluster,        # current cluster config
-    clusterConfig,  # complete pre-resolution cluster config
-  }: {
-    targets = [ ... ];
-    names = { ... };
-  };
 };
 ```
 
 | Namespace | Who sets it | Registration | User declaration |
 | --- | --- | --- | --- |
-| `options.registration` | service maintainer | yes | no |
-| `options.declaration` | cluster user | no | yes |
-| `options.shared` | service maintainer sets defaults; user may override | yes | yes |
+| `expose.options.registration` | service maintainer | yes | no |
+| `expose.options.declaration` | cluster user | no | yes |
+| `expose.options.shared` | service maintainer sets defaults; user may override | yes | yes |
+| `dependency.options` | cluster user, inside the selected type branch | no | yes |
+| `dependency.external.options` | cluster user, inside `external` | no | yes |
 
 Framework-owned fields are added around the type options:
 
@@ -135,7 +174,7 @@ Framework-owned fields are added around the type options:
 | `description` | default `""` | no | documentation for users and tooling |
 | `intents.visibility` | default `"cluster"` | yes, override | intended audience |
 
-`cardinality = "one"` is fixed by `hostname`; it adds no cardinality field and resolves
+`cardinality = "fixed-one"` is fixed by `hostname`; it adds no cardinality field and resolves
 to one. A type with `cardinality = "declared"` requires the service maintainer to declare it.
 
 ## `ip` endpoints
@@ -154,8 +193,10 @@ exposes.ip.api = {
   name = {
     canonical = true;
     prefix = "api";
+    aliases = [ "k8s-api.lab.example.com" ];
   };
   protocol = "tcp";
+  scheme = "https";
   port = 6443;
 };
 ```
@@ -174,10 +215,18 @@ services.kubernetes.endpoints.exposes.ip.api = {
 };
 ```
 
-- `address` is required.
-- `bind` is optional; the type resolver derives the default.
-- `port`, `protocol`, and `name` are shared settings. Registration provides defaults; the
-  cluster user may override them.
+| `ip` field | Registration | Cluster declaration |
+| --- | --- | --- |
+| `address` | no | yes, required |
+| `bind` | no | optional |
+| `name` | default | override |
+| `protocol` | default | override |
+| `scheme` | default | override |
+| `port` | default | override |
+| `required` | yes | no |
+| `cardinality` | yes | no |
+| `description` | yes | no |
+| `intents.visibility` | default | override |
 
 ## `hostname` endpoints
 
@@ -231,25 +280,32 @@ A custom endpoint can be provided with extensions. For example, an opaque metric
 
 ```nix
 config.extensions.endpointTypes.metrics = {
-  options = {
-    registration = { };
-    declaration = { };
-    shared = {
-      path = mkOption { type = str; default = "/metrics"; };
-      format = mkOption { type = str; default = "prometheus"; };
+  expose = {
+    options = {
+      registration = { };
+      declaration = { };
+      shared = {
+        path = mkOption { type = str; default = "/metrics"; };
+        format = mkOption { type = str; default = "prometheus"; };
+      };
+    };
+
+    resolve = { endpoint, service, cluster, clusterConfig }: {
+      targets = [
+        {
+          path = endpoint.path;
+          format = endpoint.format;
+        }
+      ];
     };
   };
 
-  cardinality = "declared";
-
-  resolve = { endpoint, service, cluster, clusterConfig }: {
-    targets = [
-      {
-        path = endpoint.path;
-        format = endpoint.format;
-      }
-    ];
+  dependency = {
+    options = { };
+    external = { options = { }; };
   };
+
+  cardinality = "declared";
 };
 ```
 
@@ -324,8 +380,8 @@ services.kubernetes.endpoints.exposes.ip.api = {
 
 The cluster user can override:
 
-- type fields in `options.declaration`;
-- type fields in `options.shared` that the registration exposed as defaults;
+- type fields in `expose.options.declaration`;
+- type fields in `expose.options.shared` that the registration exposed as defaults;
 - `intents.visibility`.
 
 The cluster user cannot override:
@@ -361,39 +417,53 @@ Rules:
 
 - `types` is required and non-empty.
 - Every listed type must be a registered endpoint type.
+- The maintainer sets no dependency options here. Options belong to the concrete binding
+  shape defined by the endpoint type.
 - An internal binding must use one of the listed types.
 - `cardinality` is an optional constraint; without it the producer's cardinality is accepted.
-- `external = true` permits an external name/address binding. `false` is the default.
+- `external = true` permits an external binding. `false` is the default.
+
+`requires` and `wants` use the same dependency schema. The only difference is that a
+`requires` dependency must be bound and a `wants` dependency may be unbound or `null`.
 
 ## Binding requirements (cluster users)
 
+The binding is type-first. The selected type must be one of the maintainer's `types`:
+
 ```nix
 services.vault.endpoints.requires.database = {
-  service = "postgresql";
-  type = "ip";
-  endpoint = "db";
+  ip = {
+    service = "postgresql";
+    endpoint = "db";
+    # type-specific dependency options are flattened here
+  };
 };
 
 services.vault.endpoints.wants.cache = {
-  external = {
-    name = "cache.example.com";
-    port = 6379;
+  ip = {
+    external = {
+      name = "cache.example.com";
+      port = 6379;
+    };
   };
 };
 
 services.vault.endpoints.wants.metrics = null;
 ```
 
-- An **internal binding** selects `service`, `type`, and `endpoint`.
-- `type` must be in the requirement's `types` list.
-- An **external binding** is allowed only when the requirement has `external = true`.
+- An **internal binding** uses the selected type branch and sets `service` and `endpoint`.
+- The type branch key must be in the requirement's `types` list.
+- An **external binding** uses `external` inside the selected type branch. The external fields
+  come from the endpoint type's `dependency.external.options` schema.
+- An external binding is allowed only when the requirement has `external = true`.
 - `requires` must be bound; it cannot be `null`.
 - `wants` may be bound or set to `null`.
 - External bindings have cardinality one, are never published, and never warn.
 - `wants` degrades to `null` only when it is unbound or the producer endpoint is absent; a
   bound but broken endpoint is an error.
 
-An external binding supplies either a literal `name` or a literal `address`, plus a `port`.
+For `ip`, an external target supplies either a literal `name` or a literal `address`, plus a
+`port`. The exact shape belongs to the endpoint type, not to the framework binding wrapper.
 
 ## Consuming dependencies (service implementations)
 
@@ -524,6 +594,28 @@ cluster-only address through a proxy, NAT, or load balancer is valid. The model 
 and does not shrink the endpoint visibility. Name providers use the endpoint visibility, and
 the user is responsible for making the name resolve to a reachable target.
 
+## Name types
+
+Name types are extension points too. The built-in name type is `dns`:
+
+```nix
+config.extensions.nameTypes.dns = {
+  options = {
+    canonical = mkOption { type = bool; };
+    aliases = mkOption { type = listOf str; default = [ ]; };
+    aliasOf = mkOption { type = nullOr str; default = null; };
+  };
+};
+```
+
+The name type’s `options` define the shape of the resolved name entry. Resolved entries are
+**flat**: the fields are inserted directly into `network.names.<nameType>.<fqdn>`, not nested
+under an `options` attribute.
+
+`network.names.<nameType>` and `names.provide.<nameType>` are generated only for registered
+name types. Unknown name types fail during evaluation. Future name types can define different
+fields; for example, a Unix socket name type need not have `aliases`.
+
 ## Exposed names
 
 Every `ip` endpoint exposes `dns` names by default. Names are not tied to the `ip` type in the
@@ -551,8 +643,9 @@ The `ip` resolver returns:
 ```nix
 names = {
   dns = {
-    canonical = "api.kubernetes.lab.example.com";
+    canonical = true;
     aliases = [ "k8s-api.lab.example.com" ];
+    aliasOf = null;
     managed = true;
   };
 };
@@ -564,7 +657,7 @@ Names are aggregated by name type:
 
 ```nix
 network.names.dns."api.kubernetes.lab.example.com" = {
-  kind = "canonical";
+  canonical = true;
   managed = true;
   visibility = "cluster";
   endpoints = [ <full resolved endpoint object> ];
@@ -577,7 +670,7 @@ network.names.dns."api.kubernetes.lab.example.com" = {
 The aggregate is a complete flat list: canonical names, aliases, and unmanaged names all have
 entries.
 
-- `kind` is `"canonical"`, `"alias"`, or `"standalone"`.
+- `canonical` is `true` for a canonical name and `false` for an alias or standalone alias.
 - `aliasOf` points at the canonical FQDN for aliases.
 - Canonical entries keep `aliases` as a navigation aid.
 - Name providers process the flat list and ignore the `aliases` field, so an alias is realized
@@ -662,8 +755,9 @@ clusterConfig.clusters.lab.network.endpoints.kubernetes.ip.api = {
 
   names = {
     dns = {
-      canonical = "api.kubernetes.lab.example.com";
+      canonical = true;
       aliases = [ "k8s-api.lab.example.com" ];
+      aliasOf = null;
       managed = true;
     };
   };
@@ -676,8 +770,9 @@ a target list, and:
 ```nix
 names = {
   dns = {
-    canonical = "db.example.com";
+    canonical = true;
     aliases = [ "db-read.example.com" ];
+    aliasOf = null;
     managed = false;
   };
 };
@@ -823,4 +918,4 @@ or an exposed name when one exists and falls back to the address.
 - [Address Providers](AddressProviders.md) — how those addresses are produced.
 - [Name Providers](NameProviders.md) — how exposed names are realized.
 - [Cluster Services](ClusterServices.md) — selectors, roles, and service modules.
-- [Decisions](Decisions.md) — D5, D8, D9, D11, D19–D25, D27–D34.
+- [Decisions](Decisions.md) — D5, D8, D9, D11, D19–D25, D27–D35.

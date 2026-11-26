@@ -57,14 +57,36 @@ An endpoint resolver returns names keyed by type:
 ```nix
 names = {
   dns = {
-    canonical = "api.kubernetes.lab.example.com";
+    canonical = true;
     aliases = [ "k8s-api.lab.example.com" ];
+    aliasOf = null;
     managed = true;
   };
 };
 ```
 
 `hostname` endpoints return `dns` names with `managed = false`.
+
+## Name types
+
+Name types are extension points. The built-in name type is `dns`:
+
+```nix
+config.extensions.nameTypes.dns = {
+  options = {
+    canonical = mkOption { type = bool; };
+    aliases = mkOption { type = listOf str; default = [ ]; };
+    aliasOf = mkOption { type = nullOr str; default = null; };
+  };
+};
+```
+
+The name type’s `options` define the shape of a resolved name entry. Resolved entries are
+**flat**: the fields are inserted directly into `network.names.<nameType>.<name>`.
+
+`network.names.<nameType>` and `names.provide.<nameType>` are generated only for registered
+name types. Unknown name types fail during evaluation. A future name type can define different
+fields; for example, a Unix socket name type need not have `aliases`.
 
 ## Exposed names
 
@@ -91,7 +113,7 @@ Names are aggregated per type as a complete flat list:
 
 ```nix
 network.names.dns."api.kubernetes.lab.example.com" = {
-  kind = "canonical";
+  canonical = true;
   managed = true;
   visibility = "cluster";
   endpoints = [ <full resolved endpoint object> ];
@@ -101,7 +123,7 @@ network.names.dns."api.kubernetes.lab.example.com" = {
 };
 
 network.names.dns."k8s-api.lab.example.com" = {
-  kind = "alias";
+  canonical = false;
   managed = true;
   visibility = "cluster";
   endpoints = [ <full resolved endpoint object> ];
@@ -111,7 +133,7 @@ network.names.dns."k8s-api.lab.example.com" = {
 };
 ```
 
-- `kind` is `"canonical"`, `"alias"`, or `"standalone"`.
+- `canonical` is `true` for a canonical name and `false` for an alias or standalone alias.
 - `aliasOf` points at the canonical FQDN for aliases.
 - Canonical entries keep `aliases` as a navigation aid.
 - Name providers process the flat list and ignore the `aliases` field. Each alias is realized
@@ -129,7 +151,7 @@ loopback < node < cluster < site < public
 
 `cluster` is the default for endpoint visibility.
 
-## Name providers are services
+## Registering a name provider
 
 A service becomes a name provider by declaring `names.provide.<nameType>`:
 
@@ -206,30 +228,6 @@ The provider module reads:
 config.clusterConfig.clusters.this.network.nameProviders.hosts.names.dns
 ```
 
-## Registering a name provider
-
-Register the service normally and add the `names.provide` entry:
-
-```nix
-config.extensions.clusterServices.hosts = {
-  defaultModule = import ./hosts.nix;
-  roles = [ "hosts" ];
-
-  options = {
-    includeNodeNames = lib.mkOption {
-      type = lib.types.bool;
-      default = true;
-    };
-  };
-
-  names.provide.dns = {
-    name,
-    entry,
-    settings,
-    clusterConfig,
-  }: entry.managed && entry.addresses != [ ];
-};
-```
 
 A service can provide several name types:
 
@@ -239,6 +237,19 @@ names.provide.other = { ... };
 ```
 
 The filters do not need to be the same.
+
+Rules:
+
+- `names.provide.<type>` receives the full, flat name entry for that type.
+- The filter must return a boolean.
+- The framework enforces `managed = true`; a provider must not claim unmanaged names.
+- A provider must not mutate `clusterConfig`.
+- A provider must not read its own `network.nameProviders.<self>` output.
+- Provider output must be deterministic and idempotent.
+- Name filtering runs after endpoint resolution and name aggregation, before final node
+  evaluation.
+- A provider must not read service declarations directly when the name aggregate is enough.
+- Every error names the FQDN and the provider.
 
 ## Hosts provider
 
@@ -293,43 +304,6 @@ Contract:
 8. Include node FQDNs selected by `roles.hosts` when `includeNodeNames = true`.
 9. Report duplicate or conflicting names at aggregation time; do not silently overwrite.
 
-## Writing a name provider
-
-A name provider is a cluster service with one optional registration extension:
-
-```nix
-config.extensions.clusterServices.<name> = {
-  defaultModule = import ./provider.nix; # optional for artifact-only
-  roles = [ ... ];
-  options = { ... };
-  packages = { ... };
-  late.config = { ... };
-
-  names.provide.dns = {
-    name,
-    entry,
-    settings,
-    clusterConfig,
-  }: ...;
-};
-```
-
-Rules:
-
-- `names.provide.<type>` receives the full name entry for that type.
-- The filter must return a boolean.
-- The framework enforces `managed = true`; a provider must not claim unmanaged names.
-- A provider must not mutate `clusterConfig`.
-- A provider must not read its own `network.nameProviders.<self>` output.
-- Provider output must be deterministic and idempotent.
-- Name filtering runs after endpoint resolution and name aggregation, before final node
-  evaluation.
-- A provider must not read service declarations directly when the name aggregate is enough.
-- Every error names the FQDN and the provider.
-
-Provider-specific options live in the service’s normal `options`. Examples include included
-suffixes, DNS zone and TTL, node-name inclusion, and alias handling.
-
 ## Evaluation
 
 The name pipeline is a DAG:
@@ -353,7 +327,7 @@ A `hostname` endpoint is a literal name managed outside ClusterConfig. It is par
 
 ```nix
 network.names.dns."db.example.com" = {
-  kind = "canonical";
+  canonical = true;
   managed = false;
   visibility = "cluster";
   endpoints = [ <full resolved hostname endpoint object> ];
@@ -394,7 +368,7 @@ name = {
 - Every alias is a complete entry in `network.names.dns`.
 - Name providers process alias entries directly; they do not expand the canonical `aliases`
   field.
-- If the canonical name is disabled, alias entries have `kind = "standalone"` and
+- If the canonical name is disabled, alias entries have `canonical = false` and
   `aliasOf = null`.
 
 `hostname` aliases are literal and unmanaged. They are aggregated, but name providers do not
@@ -427,4 +401,4 @@ types do not affect DNS providers unless they opt in.
 - [Node Addresses](NodeAddresses.md) — evaluable addresses behind names.
 - [Address Providers](AddressProviders.md) — why DHCP is neither an address nor a name provider.
 - [Cluster Networks](ClusterNetworks.md) — deferred network concept.
-- [Decisions](Decisions.md) — D7, D23, D24, D25, D27, D28, D30–D34.
+- [Decisions](Decisions.md) — D7, D23, D24, D25, D27, D28, D30–D35.

@@ -50,7 +50,7 @@ This document records design decisions that are not obvious from the code, in pa
 **Consequences:**
 
 - `machineOption` reads the **initial** configuration. Options that are only added later — by service modules, or by the `clusterConfig` injected for the final evaluation — are not visible to selectors. This is inherent to the staged build: a service cannot select nodes based on its own effects.
-- `clusterTransformations` no longer populate `node.services`; `moduleTransformations` do. See [Extensions](Extensions.md#5-transformations-extensionstransformations).
+- `clusterTransformations` no longer populate `node.services`; `moduleTransformations` do. See [Extensions](Extensions.md#6-transformations-extensionstransformations).
 - Prefer `filters.nodeOption` for declared data: it has no stage restrictions and does not need a node evaluation. `machineOption` forces every node's initial configuration up to the queried path, which costs a few hundred milliseconds per node.
 - Selection stays a single-direction relation: nodes are selected for services, never services for nodes. See [D1](#d1-service-level-tags-are-not-supported).
 
@@ -345,7 +345,7 @@ This document records design decisions that are not obvious from the code, in pa
 
 ## D19: Endpoints are type-first
 
-**Decision:** an endpoint is declared as `exposes.<type>.<name>`. The type is part of the attribute path, not a field. Built-in and extension endpoint types are registered under `extensions.endpointTypes.<type>`; an unregistered type has no path and fails during evaluation. The framework contributes common registration fields (`required`, `cardinality`, `description`) and a shared `intents.visibility`; the endpoint type contributes `options.registration`, `options.declaration`, and `options.shared`.
+**Decision:** an endpoint is declared as `exposes.<type>.<name>`. The type is part of the attribute path, not a field. Built-in and extension endpoint types are registered under `extensions.endpointTypes.<type>`; an unregistered type has no path and fails during evaluation. The framework contributes common registration fields (`required`, `cardinality`, `description`) and a shared `intents.visibility`; the endpoint type contributes `expose.options.registration`, `expose.options.declaration`, and `expose.options.shared`.
 
 **Context:** a discriminator field and a two-level `options`/`userOnly` split both obscured who may set what. The type path plus three option namespaces makes registration and cluster declaration explicit.
 
@@ -361,7 +361,7 @@ This document records design decisions that are not obvious from the code, in pa
 
 - `custom` is not a built-in endpoint type; it is documented as an extension example.
 - An endpoint type that is not loaded has no `exposes.<type>` option.
-- `ip.address` and `ip.bind` live in `options.declaration`; an IP endpoint cannot be enabled with `{}`.
+- `ip.address` and `ip.bind` live in `expose.options.declaration`; an IP endpoint cannot be enabled with `{}`.
 - `hostname` uses `cardinality = "fixed-one"` and has no cardinality field.
 
 ## D20: Bind and targets are independent
@@ -444,21 +444,23 @@ This document records design decisions that are not obvious from the code, in pa
 
 ## D24: Requirements use explicit endpoint types
 
-**Decision:** `requires` and `wants` declare `types`, an optional `cardinality`, and an optional `external` flag. They do not name a service, endpoint, address, or port, and they do not use capability names. The cluster user binds each requirement to an internal endpoint with `{ service; type; endpoint; }` or, when `external = true`, to an external name/address plus port. `requires` must be bound; `wants` may be `null`.
+**Decision:** `requires` and `wants` declare `types`, an optional `cardinality`, and an optional `external` flag. They do not name a service, endpoint, address, or port, and they do not use capability names or maintainer-side option maps. The cluster user binds a requirement type-first: the selected type branch contains the framework `service`/`endpoint` fields plus that type's `dependency.options`; an external binding uses the selected type's `dependency.external.options`. `requires` must be bound; `wants` may be `null`.
 
-**Context:** a fixed `network`/`unix`/`custom` requirement kind cannot describe extension endpoint types. A capability layer would duplicate the explicit type contract.
+**Context:** a fixed `network`/`unix`/`custom` requirement kind cannot describe extension endpoint types. An options map at registration would force the maintainer to choose binding details that belong to the cluster user.
 
 **Reasoning:**
 
-- The service author knows which endpoint types it can consume; the cluster user knows the producer.
+- The service author knows which endpoint types it can consume; the cluster user knows the producer and its binding details.
 - A list such as `[ "ip" "hostname" ]` makes accepted types explicit and validates the binding type directly.
+- Type-first bindings keep type-specific options flat and avoid an extra `options` attrset.
 - `external` is a requirement property because an external target has no endpoint type.
 - A common dependency envelope gives consumers the same `.targets` shape.
 
 **Consequences:**
 
-- A binding type not in `types` is an error.
+- A binding type branch not in `types` is an error.
 - Every type in `types` must be registered.
+- Type-specific binding options come from the endpoint type's `dependency.options` and `dependency.external.options`.
 - External bindings are allowed only when `external = true`.
 - External bindings have cardinality one, are never published, and never warn.
 - `wants` degrades to `null` only when unbound or absent; a bound but broken endpoint is an error.
@@ -594,7 +596,7 @@ Mixed local and non-local targets on one node are an error because one bind cann
 
 ## D31: Endpoint types are extension types
 
-**Decision:** endpoint types are registered under `extensions.endpointTypes.<type>`. Built-in `ip`, `hostname`, and `unix` use the same mechanism. A type definition provides `options`, a cardinality policy, and a `resolve` function; there is no built-in `custom` type. A missing endpoint type removes its `exposes.<type>` path and fails during evaluation.
+**Decision:** endpoint types are registered under `extensions.endpointTypes.<type>`. Built-in `ip`, `hostname`, and `unix` use the same mechanism. A type definition provides `expose` options and resolver plus a `dependency` schema; there is no built-in `custom` type. A missing endpoint type removes its `exposes.<type>` path and fails during evaluation.
 
 **Context:** the earlier fixed `custom` type made one escape hatch special and could not support new dependencies or name types.
 
@@ -612,7 +614,7 @@ Mixed local and non-local targets on one node are an error because one bind cann
 
 ## D32: Endpoint type options are split by audience
 
-**Decision:** an endpoint type declares `options.registration`, `options.declaration`, and `options.shared`. `registration` is service-maintainer-only, `declaration` is cluster-user-only, and `shared` is set by registration as defaults and overridable by the cluster user. Framework common fields add `required`, `cardinality`, and `description` as registration-only; `intents.visibility` is shared and user-overridable.
+**Decision:** an endpoint type declares `expose.options.registration`, `expose.options.declaration`, and `expose.options.shared`. `registration` is service-maintainer-only, `declaration` is cluster-user-only, and `shared` is set by registration as defaults and overridable by the cluster user. Framework common fields add `required`, `cardinality`, and `description` as registration-only; `intents.visibility` is shared and user-overridable.
 
 **Context:** a two-way `options`/`userOnly` split could not cleanly express fields that are neither global nor user-only, and it mixed registration and declaration.
 
@@ -620,7 +622,7 @@ Mixed local and non-local targets on one node are an error because one bind cann
 
 - The namespaces match the real audiences.
 - `ip.address` and `ip.bind` are naturally declaration-only.
-- `ip.port`, `ip.name`, and `ip.protocol` are shared with registration defaults.
+- `ip.port`, `ip.name`, `ip.protocol`, and `ip.scheme` are shared with registration defaults.
 - `required` and `cardinality` remain service-implementation decisions.
 
 **Consequences:**
@@ -631,23 +633,24 @@ Mixed local and non-local targets on one node are an error because one bind cann
 
 ## D33: Name aggregates are typed and complete
 
-**Decision:** names are aggregated as `network.names.<nameType>.<fqdn>`. The aggregate is a complete flat list of canonical names, aliases, and standalone aliases. Canonical entries keep `aliases` as navigation references; alias entries carry `aliasOf`. Name providers process the flat list and ignore the `aliases` field, so each FQDN is realized once.
+**Decision:** names are aggregated as `network.names.<nameType>.<fqdn>`. Name types are registered under `extensions.nameTypes.<type>` and define the flat option fields of a name entry. The aggregate is a complete flat list of canonical names, aliases, and standalone aliases. Canonical entries keep `aliases` as navigation references; alias entries carry `aliasOf`. Name providers process the flat list and ignore the `aliases` field, so each FQDN is realized once.
 
-**Context:** a canonical-only list hid aliases, while expanding aliases from canonical entries duplicated realization and made provider filters inconsistent.
+**Context:** a canonical-only list hid aliases, while expanding aliases from canonical entries duplicated realization and made provider filters inconsistent. Name-specific fields differ by type; a Unix socket name need not have aliases.
 
 **Reasoning:**
 
 - A complete flat list is the simplest provider input.
 - `aliases` remains useful for consumers without duplicating provider work.
-- A name type leaves room for non-DNS names.
+- Name type options keep DNS-specific fields out of the common envelope.
 - Visibility is the minimum across contributing endpoints.
 
 **Consequences:**
 
 - `network.names.dns` is the current aggregate.
+- Name entries are flat; name type options are only used in the extension definition.
 - Name providers receive alias entries directly.
 - `hostname` names are unmanaged entries.
-- Alias-only names have `kind = "standalone"` and `aliasOf = null`.
+- Alias-only names have `canonical = false` and `aliasOf = null`.
 
 ## D34: Address-provider resolution is per provider input
 
@@ -664,6 +667,26 @@ Mixed local and non-local targets on one node are an error because one bind cann
 **Consequences:**
 
 - `node.modules` parameter list includes `providerConfig`.
+
+## D35: Name types are extension types
+
+**Decision:** name types are registered under `extensions.nameTypes.<type>`. A name type defines the flat option schema for name entries of that type. Built-in `dns` defines `canonical`, `aliases`, and `aliasOf`; a future type may define different fields or none. `network.names.<nameType>` and `names.provide.<nameType>` exist only for registered name types.
+
+**Context:** names are not only a string: DNS names need canonical/alias semantics, while other name types may need service/protocol data or no aliases at all.
+
+**Reasoning:**
+
+- Name type definitions keep DNS-specific fields out of the common name envelope.
+- Generated name paths prevent typos and unknown name types.
+- Endpoint types can return new name types without changing DNS providers.
+- A name provider selects the types it handles explicitly.
+
+**Consequences:**
+
+- Resolved name entries are flat; name type `options` are only used in the extension definition.
+- Unknown name types are evaluation errors.
+- Name providers receive complete flat entries for each registered type.
+
 - Inputless providers receive the provider root as `providerConfig`.
 - `resolve` returns named address entries rather than one entry per callback.
 - References and `nodeAddress` remain one level only.
