@@ -638,15 +638,24 @@ name = {
 - Aliases have no chains.
 - Every canonical name and alias must be a valid DNS name.
 
-The `ip` resolver returns:
+The `ip` resolver returns names keyed by FQDN:
 
 ```nix
 names = {
   dns = {
-    canonical = true;
-    aliases = [ "k8s-api.lab.example.com" ];
-    aliasOf = null;
-    managed = true;
+    "api.kubernetes.lab.example.com" = {
+      canonical = true;
+      aliases = [ "k8s-api.lab.example.com" ];
+      aliasOf = null;
+      managed = true;
+    };
+
+    "k8s-api.lab.example.com" = {
+      canonical = false;
+      aliases = [ ];
+      aliasOf = "api.kubernetes.lab.example.com";
+      managed = true;
+    };
   };
 };
 ```
@@ -755,10 +764,18 @@ clusterConfig.clusters.lab.network.endpoints.kubernetes.ip.api = {
 
   names = {
     dns = {
-      canonical = true;
-      aliases = [ "k8s-api.lab.example.com" ];
-      aliasOf = null;
-      managed = true;
+      "api.kubernetes.lab.example.com" = {
+        canonical = true;
+        aliases = [ "k8s-api.lab.example.com" ];
+        aliasOf = null;
+        managed = true;
+      };
+      "k8s-api.lab.example.com" = {
+        canonical = false;
+        aliases = [ ];
+        aliasOf = "api.kubernetes.lab.example.com";
+        managed = true;
+      };
     };
   };
 };
@@ -770,10 +787,18 @@ a target list, and:
 ```nix
 names = {
   dns = {
-    canonical = true;
-    aliases = [ "db-read.example.com" ];
-    aliasOf = null;
-    managed = false;
+    "db.example.com" = {
+      canonical = true;
+      aliases = [ "db-read.example.com" ];
+      aliasOf = null;
+      managed = false;
+    };
+    "db-read.example.com" = {
+      canonical = false;
+      aliases = [ ];
+      aliasOf = "db.example.com";
+      managed = false;
+    };
   };
 };
 ```

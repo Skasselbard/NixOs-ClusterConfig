@@ -423,7 +423,7 @@ This document records design decisions that are not obvious from the code, in pa
 
 ## D23: Endpoint names are derived, typed, and optional
 
-**Decision:** endpoint types return `names` keyed by name type. Built-in `ip` and `hostname` produce `dns` names. `ip` exposes a canonical name by default: `<prefix>.<service>.<cluster>.<suffix>`, with the prefix defaulting to the endpoint name. `prefix = null` gives the service FQDN, and `canonical = false` removes the canonical name. `aliases` may exist independently.
+**Decision:** endpoint types return `names` keyed by name type and FQDN. Built-in `ip` and `hostname` produce `dns` names. `ip` exposes a canonical name by default: `<prefix>.<service>.<cluster>.<suffix>`, with the prefix defaulting to the endpoint name. `prefix = null` gives the service FQDN, and `canonical = false` removes the canonical name. `aliases` may exist independently.
 
 **Context:** a name-only endpoint was briefly considered as a keyword on `ip`; TLS, clients, and runtime-addressed nodes need names. Typing names leaves room for non-DNS names.
 

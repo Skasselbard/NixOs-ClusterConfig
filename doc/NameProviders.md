@@ -52,15 +52,24 @@ network.names.dns."api.kubernetes.lab.example.com" = { ... };
 A name type is not an endpoint type. Future endpoint types can return other name types without
 changing DNS name providers.
 
-An endpoint resolver returns names keyed by type:
+An endpoint resolver returns names keyed by name type and FQDN:
 
 ```nix
 names = {
   dns = {
-    canonical = true;
-    aliases = [ "k8s-api.lab.example.com" ];
-    aliasOf = null;
-    managed = true;
+    "api.kubernetes.lab.example.com" = {
+      canonical = true;
+      aliases = [ "k8s-api.lab.example.com" ];
+      aliasOf = null;
+      managed = true;
+    };
+
+    "k8s-api.lab.example.com" = {
+      canonical = false;
+      aliases = [ ];
+      aliasOf = "api.kubernetes.lab.example.com";
+      managed = true;
+    };
   };
 };
 ```
