@@ -51,6 +51,7 @@ Endpoints are **type-first**:
 exposes.ip.api = {
   required = true;
   cardinality = "one";
+  servingRoles = [ "controlPlane" ];
   intents.visibility = "cluster";
 
   protocol = "tcp";
@@ -126,6 +127,7 @@ config.extensions.endpointTypes.ip = {
 
     resolve = {
       endpoint,       # merged common fields plus type options
+      servingNodes,   # selected service nodes restricted by servingRoles
       service,        # service definition and resolved selectors/roles
       cluster,        # current cluster config
       clusterConfig,  # complete pre-resolution cluster config
@@ -172,6 +174,7 @@ Framework-owned fields are added around the type options:
 | `required` | required, no default | no | whether the service can run without this endpoint |
 | `cardinality` | required when `cardinality = "declared"` | no | `"one"` or `"many"` |
 | `description` | default `""` | no | documentation for users and tooling |
+| `servingRoles` | default `[ ]` | no | service roles allowed to serve the endpoint; empty means all selected nodes |
 | `intents.visibility` | default `"cluster"` | yes, override | intended audience |
 
 `cardinality = "fixed-one"` is fixed by `hostname`; it adds no cardinality field and resolves
@@ -188,6 +191,7 @@ the service maintainer supplies the port, name, and protocol defaults.
 exposes.ip.api = {
   required = true;
   cardinality = "one";
+  servingRoles = [ "controlPlane" ];
   intents.visibility = "cluster";
 
   name = {
@@ -202,6 +206,8 @@ exposes.ip.api = {
 ```
 
 The service maintainer cannot declare `address` or `bind`; those depend on the cluster.
+`servingRoles` restricts the endpoint to the selected nodes in those roles; see
+[Serving nodes and role affinity](#serving-nodes-and-role-affinity).
 
 ### Cluster declaration
 
@@ -219,6 +225,7 @@ services.kubernetes.endpoints.exposes.ip.api = {
 | --- | --- | --- |
 | `address` | no | yes, required |
 | `bind` | no | optional |
+| `servingRoles` | default `[ ]`; role names | no |
 | `name` | default | override |
 | `protocol` | default | override |
 | `scheme` | default | override |
@@ -252,7 +259,8 @@ exposes.hostname.db = {
 - `address`, `name`, and `path` are forbidden.
 - `bind` accepts only `"any"` or `"loopback"`; the default is `"any"`.
 - Cardinality is fixed to `"one"` and has no declaration field.
-- The serving nodes are the nodes selected for the service.
+- The serving nodes are the service-selected nodes, optionally restricted by `servingRoles`.
+- The name remains cluster-scoped even when only a subset of nodes serves the listener.
 - The endpoint publishes unmanaged `dns` names. Name providers do not realize or warn about
   them.
 
@@ -271,7 +279,8 @@ exposes.unix.socket = {
 ```
 
 The target is `{ node; path; }`. There is no separate address, name, port, protocol, or bind:
-the path is the socket and the bind at the same time. `unix` produces no names.
+the path is the socket and the bind at the same time. `unix` produces no names. The socket is
+created on each serving node; `servingRoles` may restrict that set.
 
 
 ## Adding an endpoint type
@@ -290,7 +299,7 @@ config.extensions.endpointTypes.metrics = {
       };
     };
 
-    resolve = { endpoint, service, cluster, clusterConfig }: {
+    resolve = { endpoint, servingNodes, service, cluster, clusterConfig }: {
       targets = [
         {
           path = endpoint.path;
@@ -389,11 +398,90 @@ The cluster user cannot override:
 - `required`;
 - `cardinality`;
 - `description`;
+- `servingRoles`;
 - the endpoint type.
 
 Setting the endpoint to `null` disables an optional endpoint. Required endpoints cannot be
 disabled.
 
+## Serving nodes and role affinity
+
+Nodes that receive a service are determined by the service `selectors`. Nodes that actually
+serve an endpoint can be a subset of them, selected by role:
+
+```nix
+# service definition
+exposes.ip.api = {
+  required = true;
+  cardinality = "one";
+  servingRoles = [ "controlPlane" ];
+  port = 6443;
+};
+```
+
+```nix
+# cluster configuration
+services.kubernetes = {
+  selectors = [ filters.clusterNodes ];
+
+  roles = {
+    controlPlane = [ ... ];
+    worker = [ ... ];
+  };
+
+  endpoints.exposes.ip.api = {
+    address = { node = "primary"; };
+  };
+};
+```
+
+The framework computes:
+
+```text
+servingRoles == [ ]:
+  servingNodes = service-selected nodes
+
+otherwise:
+  servingNodes =
+    service-selected nodes
+    ∩
+    union(service.roles.<role> for role in servingRoles)
+```
+
+- `servingRoles` defaults to `[ ]`, which means every service-selected node serves the endpoint.
+  A service with no roles therefore needs no extra configuration.
+- `servingRoles` is a list of service-declared role names. The cluster user populates the roles
+  with filters; the service maintainer decides which roles an endpoint uses.
+- Multiple roles are combined as a **union**. `[ "controlPlane" "etcd" ]` means nodes in either
+  role, not nodes in both. Define a narrower role when an intersection is required.
+- A role name that the service does not declare is an error.
+- A non-empty `servingRoles` that produces no serving nodes is an error.
+- A serving role containing a node that the service selectors do not select is an error. A node
+  cannot serve an endpoint if it does not receive the service module.
+- Duplicate roles do not duplicate serving nodes.
+
+A type resolver receives `servingNodes` as resolved node objects. The published resolved endpoint
+lists the corresponding node names in `servingNodes`.
+
+`servingNodes` is the common scope for endpoint resolution:
+
+| Endpoint | Role restriction affects address targets | Role restriction affects bind |
+| --- | --- | --- |
+| `ip` with a node `address` selector | yes, one target per serving node | yes |
+| `ip` with a cluster `address` selector | no, the cluster address remains the target | yes |
+| `hostname` | no address target; the name remains cluster-scoped | yes |
+| `unix` | yes, one target per serving node | yes |
+| extension type | `servingNodes` is passed to the resolver | type-defined |
+
+For a node-backed endpoint, restricting only the bind would advertise addresses on nodes that do
+not listen. Targets and binds therefore use the same serving-node set. A cluster address is the
+exception: its target is cluster-scoped, so `servingRoles` only limits which nodes configure the
+listener.
+
+Names are cluster-scoped. `servingRoles` does not partition `network.names` or automatically
+filter name-provider selection; it only determines which endpoint instances contribute. See
+[Name Providers](NameProviders.md#names-are-not-role-scoped) and
+[D36](Decisions.md#d36-endpoint-serving-roles-are-optional-and-maintainer-owned).
 
 ## Registering requirements (service maintainers)
 
@@ -526,8 +614,8 @@ resolution, so two services may require each other without creating an evaluatio
 
 ## Address and bind selectors
 
-Two selectors answer two different questions and are evaluated independently. Both live
-inside `ip` settings.
+After [serving nodes](#serving-nodes-and-role-affinity) are determined, two selectors answer two
+different questions and are evaluated independently. Both live inside `ip` settings.
 
 **`address` — what consumers connect to:**
 
@@ -539,11 +627,15 @@ address = { cluster = { tags = [ "api" ]; }; };
 ```
 
 - Exactly one of `node` or `cluster` is set.
-- A node selector resolves one address per selected node.
+- A node selector resolves one address per serving node.
 - A cluster selector resolves exactly one cluster address.
 - Both support an explicit address name or a tag selector.
 - Tag selectors require all listed tags to match.
 - Zero or multiple matches are errors.
+
+A node `address` selector is evaluated only on serving nodes. A cluster `address` selector
+produces one cluster target regardless of `servingRoles`; roles still limit which serving nodes
+bind the listener.
 
 **`bind` — what the serving node configures:**
 
@@ -696,7 +788,7 @@ names do not produce that warning.
 ## Resolved targets
 
 Targets are a **resolved-only** concept. They are derived by the endpoint type resolver from
-the declaration, the selected nodes, and the resolved addresses, names, or type-specific data.
+the declaration, the serving nodes, and the resolved addresses, names, or type-specific data.
 
 | Type | Target contents |
 | --- | --- |
@@ -705,10 +797,10 @@ the declaration, the selected nodes, and the resolved addresses, names, or type-
 | `unix` | node name, path |
 | extension type | type-defined |
 
-- Member targets come from a node `address` selector, one per selected node.
-- Shared targets come from a cluster `address` selector.
-- `hostname` endpoints always have exactly one target; their serving nodes come from the
-  service selection.
+- Member targets come from a node `address` selector, one per serving node.
+- Shared targets come from a cluster `address` selector and are not filtered by `servingRoles`.
+- `hostname` endpoints always have exactly one target; their serving nodes come from service
+  selection and `servingRoles`.
 - A node without the referenced address is an error naming the node and the address.
 - **An endpoint without a resolvable target is an error.** A wildcard bind is not a target.
 - `targets` is always a list; `cardinality` says whether consumers must handle one or many.
@@ -739,6 +831,8 @@ clusterConfig.clusters.lab.network.endpoints.kubernetes.ip.api = {
   description = "Kubernetes API";
   required = true;
   cardinality = "one";
+  servingRoles = [ "controlPlane" ];
+  servingNodes = [ "cp1" ];
   intents.visibility = "cluster";
 
   address = { node = "primary"; };
@@ -862,9 +956,12 @@ at that point. Names are aggregated after endpoints; name providers filter names
 
 - Endpoint resolvers may read declared service options, resolved roles and selectors,
   addresses, the initial node configuration, and the pre-resolution `clusterConfig`.
+- The framework computes `servingNodes` from service selection and `servingRoles` before calling
+  the type resolver; resolvers receive it explicitly.
 - `hostname` endpoints resolve from the literal name and do not read addresses.
 - `unix` endpoints resolve per serving node.
-- An extension resolver receives `endpoint`, `service`, `cluster`, and `clusterConfig`.
+- An extension resolver receives `endpoint`, `servingNodes`, `service`, `cluster`, and
+  `clusterConfig`.
 - Endpoints may not depend on the final node configuration, because the modules that produce
   it consume the endpoints. The endpoint is authoritative for its port.
 - Every exposed endpoint is resolved before dependencies are bound, so `requires` and `wants`
@@ -913,9 +1010,10 @@ services.postgresql.endpoints.exposes.ip.db = {
 };
 
 services.vault.endpoints.requires.database = {
-  service = "postgresql";
-  type = "ip";
-  endpoint = "db";
+  ip = {
+    service = "postgresql";
+    endpoint = "db";
+  };
 };
 
 # vault NixOS module
@@ -943,4 +1041,4 @@ or an exposed name when one exists and falls back to the address.
 - [Address Providers](AddressProviders.md) — how those addresses are produced.
 - [Name Providers](NameProviders.md) — how exposed names are realized.
 - [Cluster Services](ClusterServices.md) — selectors, roles, and service modules.
-- [Decisions](Decisions.md) — D5, D8, D9, D11, D19–D25, D27–D35.
+- [Decisions](Decisions.md) — D5, D8, D9, D11, D19–D25, D27–D36.

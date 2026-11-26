@@ -510,7 +510,7 @@ This document records design decisions that are not obvious from the code, in pa
 
 ## D27: Hostname endpoints are name-backed and unmanaged
 
-**Decision:** `hostname` is a name-backed exposed endpoint. It requires a literal `hostname` and `port`, permits optional literal `aliases`, forbids `address`, the derived `name` submodule, and `path`, allows only `bind = "any" | "loopback"`, and is fixed to cardinality `one` without declaring it. Its serving nodes are the service-selected nodes. Its names are aggregated as unmanaged `dns` names.
+**Decision:** `hostname` is a name-backed exposed endpoint. It requires a literal `hostname` and `port`, permits optional literal `aliases`, forbids `address`, the derived `name` submodule, and `path`, allows only `bind = "any" | "loopback"`, and is fixed to cardinality `one` without declaring it. Its serving nodes are the service-selected nodes, optionally restricted by `servingRoles`. Its names are aggregated as unmanaged `dns` names.
 
 **Context:** some services are reachable only by name; no evaluable address exists. Overloading `address` with `"none"`/`"dynamic"`/`"external"` would make the type-first `ip` path inaccurate and mix three semantics.
 
@@ -614,7 +614,7 @@ Mixed local and non-local targets on one node are an error because one bind cann
 
 ## D32: Endpoint type options are split by audience
 
-**Decision:** an endpoint type declares `expose.options.registration`, `expose.options.declaration`, and `expose.options.shared`. `registration` is service-maintainer-only, `declaration` is cluster-user-only, and `shared` is set by registration as defaults and overridable by the cluster user. Framework common fields add `required`, `cardinality`, and `description` as registration-only; `intents.visibility` is shared and user-overridable.
+**Decision:** an endpoint type declares `expose.options.registration`, `expose.options.declaration`, and `expose.options.shared`. `registration` is service-maintainer-only, `declaration` is cluster-user-only, and `shared` is set by registration as defaults and overridable by the cluster user. Framework common fields add `required`, `cardinality`, `description`, and `servingRoles` as registration-only; `intents.visibility` is shared and user-overridable.
 
 **Context:** a two-way `options`/`userOnly` split could not cleanly express fields that are neither global nor user-only, and it mixed registration and declaration.
 
@@ -623,11 +623,12 @@ Mixed local and non-local targets on one node are an error because one bind cann
 - The namespaces match the real audiences.
 - `ip.address` and `ip.bind` are naturally declaration-only.
 - `ip.port`, `ip.name`, `ip.protocol`, and `ip.scheme` are shared with registration defaults.
-- `required` and `cardinality` remain service-implementation decisions.
+- `required`, `cardinality`, and `servingRoles` remain service-implementation decisions.
+- Role membership is cluster-specific, but the endpoint's affinity to a role is part of the service contract.
 
 **Consequences:**
 
-- The user cannot set `required`, `cardinality`, or `description`.
+- The user cannot set `required`, `cardinality`, `description`, or `servingRoles`.
 - The user can override visibility and shared settings.
 - An IP endpoint cannot be enabled with `{}` because `address` is declaration-only.
 
@@ -667,6 +668,9 @@ Mixed local and non-local targets on one node are an error because one bind cann
 **Consequences:**
 
 - `node.modules` parameter list includes `providerConfig`.
+- Inputless providers receive the provider root as `providerConfig`.
+- `resolve` returns named address entries rather than one entry per callback.
+- References and `nodeAddress` remain one level only.
 
 ## D35: Name types are extension types
 
@@ -687,6 +691,28 @@ Mixed local and non-local targets on one node are an error because one bind cann
 - Unknown name types are evaluation errors.
 - Name providers receive complete flat entries for each registered type.
 
-- Inputless providers receive the provider root as `providerConfig`.
-- `resolve` returns named address entries rather than one entry per callback.
-- References and `nodeAddress` remain one level only.
+## D36: Endpoint serving roles are optional and maintainer-owned
+
+**Decision:** a service maintainer may set `servingRoles` on an exposed endpoint. It is a list of service-declared role names and defaults to `[ ]`. The framework computes endpoint `servingNodes` as the service-selected nodes intersected with the union of the listed roles. Empty `servingRoles` means every service-selected node serves the endpoint. The cluster user controls role membership through role filters but cannot override `servingRoles`.
+
+**Context:** complex services have roles, and an endpoint often belongs to only some of them. Kubernetes must expose its API on control-plane nodes, not workers. Simple services have no roles and still need endpoints, so role affinity must be optional. Filtering only the bind would advertise node addresses on nodes that do not listen.
+
+**Reasoning:**
+
+- One serving-node set keeps address targets and binds consistent.
+- The service maintainer knows which role an endpoint belongs to.
+- The cluster user still controls placement by assigning nodes to roles.
+- Empty `servingRoles` preserves the simple-service case without special-casing.
+- Union semantics are enough; a narrower role expresses an intersection.
+- Names are cluster-scoped, so roles must not filter name aggregation or name providers.
+
+**Consequences:**
+
+- `servingRoles` is a framework common registration field; the user cannot set it.
+- `servingNodes` is passed to endpoint type resolvers; extension types do not rediscover it.
+- Unknown roles, empty serving-node sets, and serving roles with unselected nodes are errors.
+- For node-backed endpoints, roles restrict both address targets and binds.
+- For cluster-address endpoints, roles restrict bind but not the single cluster target.
+- `hostname` listener placement can be role-restricted, but its name remains global.
+- `network.names` is not partitioned by roles, and role membership is not an automatic
+  name-provider filter.

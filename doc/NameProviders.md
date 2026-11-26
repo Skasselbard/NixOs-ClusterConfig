@@ -392,6 +392,26 @@ type can return another name type or no names at all.
 Name providers select the name types they handle through `names.provide.<type>`, so future
 types do not affect DNS providers unless they opt in.
 
+## Names are not role-scoped
+
+Endpoint [`servingRoles`](ServiceEndpoints.md#serving-nodes-and-role-affinity) selects which
+nodes run an endpoint; it does not partition names.
+
+- `network.names` contains a cluster-wide entry for each FQDN, regardless of which roles serve
+  the contributing endpoints.
+- A `hostname` endpoint can be restricted to a role for its listener, but its name remains
+  cluster-scoped and unmanaged.
+- Name-provider filters select name types and entries; endpoint serving roles are not part of
+  name identity or automatic provider eligibility.
+- A name provider service may have roles of its own; those roles belong to the provider, not to
+  the endpoints whose names it publishes.
+- If `servingRoles` leaves an endpoint without serving nodes, endpoint resolution fails and the
+  endpoint contributes no name.
+
+Names have no per-role scope. A role-specific alias would still be a global name; use endpoint
+visibility or a separate endpoint when different audiences are intended. See
+[D36](Decisions.md#d36-endpoint-serving-roles-are-optional-and-maintainer-owned).
+
 ## Non-goals
 
 - No runtime service discovery.
@@ -410,4 +430,4 @@ types do not affect DNS providers unless they opt in.
 - [Node Addresses](NodeAddresses.md) — evaluable addresses behind names.
 - [Address Providers](AddressProviders.md) — why DHCP is neither an address nor a name provider.
 - [Cluster Networks](ClusterNetworks.md) — deferred network concept.
-- [Decisions](Decisions.md) — D7, D23, D24, D25, D27, D28, D30–D35.
+- [Decisions](Decisions.md) — D7, D23, D24, D25, D27, D28, D30–D36.

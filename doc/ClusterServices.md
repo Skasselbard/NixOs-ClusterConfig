@@ -88,6 +88,22 @@ services.myService = {
 
 A service definition can alter the generated config for each machine based on its role, e.g. the configuration for the `primary` machine can be different from the `replicas` machines.
 
+Service endpoints can also use roles to restrict which selected nodes serve the endpoint:
+
+```nix
+# service definition
+exposes.ip.api = {
+  required = true;
+  cardinality = "one";
+  servingRoles = [ "primary" ];
+};
+```
+
+The service maintainer chooses `servingRoles`; cluster users populate the role filters above.
+Nodes outside the service `selectors` cannot serve an endpoint. Endpoints without
+`servingRoles` serve every selected node. See
+[Service Endpoints](ServiceEndpoints.md#serving-nodes-and-role-affinity).
+
 ### ExtraConfig
 
 An additional NixOS module that is merged into every selected machine. Useful for simple configuration and customization:
