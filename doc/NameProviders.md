@@ -90,12 +90,26 @@ config.extensions.nameTypes.dns = {
 };
 ```
 
-The name type’s `options` define the shape of a resolved name entry. Resolved entries are
-**flat**: the fields are inserted directly into `network.names.<nameType>.<name>`.
+The name type’s `options` define only the **type-specific** fields of a resolved name entry.
+Resolved entries are **flat**: the fields are inserted directly into
+`network.names.<nameType>.<name>`.
 
-`network.names.<nameType>` and `names.provide.<nameType>` are generated only for registered
+| Field | Owner | Endpoint `names` result | `network.names` aggregate |
+| --- | --- | --- | --- |
+| `canonical`, `aliases`, `aliasOf` | name type | yes | yes |
+| `managed` | framework | yes | yes |
+| `visibility` | framework aggregate | no | yes |
+| `endpoints` | framework aggregate | no | yes |
+| `addresses` | framework aggregate | no | yes |
+
+`managed` is common framework metadata, not a `dns`-specific option. `visibility` is derived
+from endpoint visibility and can be overridden through endpoint `intents.visibility`.
+`endpoints` and `addresses` are aggregate metadata; `addresses` contains target addresses,
+never per-node bind values.
+
+`network.names.<nameType>` are generated only for registered
 name types. Unknown name types fail during evaluation. A future name type can define different
-fields; for example, a Unix socket name type need not have `aliases`.
+type-specific fields; for example, a Unix socket name type need not have `aliases`.
 
 ## Exposed names
 
@@ -126,7 +140,7 @@ network.names.dns."api.kubernetes.lab.example.com" = {
   managed = true;
   visibility = "cluster";
   endpoints = [ <full resolved endpoint object> ];
-  addresses = [ <full resolved address object> ];
+  addresses = [ <target address object> ];
   aliases = [ "k8s-api.lab.example.com" ];
   aliasOf = null;
 };
@@ -136,7 +150,7 @@ network.names.dns."k8s-api.lab.example.com" = {
   managed = true;
   visibility = "cluster";
   endpoints = [ <full resolved endpoint object> ];
-  addresses = [ <full resolved address object> ];
+  addresses = [ <target address object> ];
   aliases = [ ];
   aliasOf = "api.kubernetes.lab.example.com";
 };
@@ -147,7 +161,8 @@ network.names.dns."k8s-api.lab.example.com" = {
 - Canonical entries keep `aliases` as a navigation aid.
 - Name providers process the flat list and ignore the `aliases` field. Each alias is realized
   once from its own entry.
-- `endpoints` and `addresses` contain full resolved objects.
+- `endpoints` contains full resolved endpoint objects.
+- `addresses` contains the endpoints’ **target addresses**. Unmanaged `hostname` names have `addresses = [ ]`.
 - `visibility` is the **minimum** across contributing endpoints.
 - A managed and unmanaged endpoint claiming the same FQDN is a conflict.
 - External dependency bindings are not aggregated.
@@ -249,7 +264,8 @@ The filters do not need to be the same.
 
 Rules:
 
-- `names.provide.<type>` receives the full, flat name entry for that type.
+- `names.provide.<type>` receives the full, flat aggregate entry for that type, including
+  `managed`, `visibility`, `endpoints`, and `addresses`.
 - The filter must return a boolean.
 - The framework enforces `managed = true`; a provider must not claim unmanaged names.
 - A provider must not mutate `clusterConfig`.

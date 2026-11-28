@@ -126,16 +126,20 @@ config.extensions.endpointTypes.ip = {
 
     resolve = {
       endpoint,       # merged common fields plus type options
-      servingNodes,   # resolved node objects restricted by servingRoles
-      service,        # service definition and resolved selectors/roles
+      servingNodes,   # attrset: node name -> resolved node object
+      service,        # resolved service; see Resolver inputs
       cluster,        # current cluster config
       clusterConfig,  # complete pre-resolution cluster config
     }: {
       targets = [ ... ];
-      names = { ... };
+      names = { ... }; # optional; omit or use { } for no names
 
-      # Optional per-node data. The framework merges this into the
-      # resolved servingNodes attrset and validates the keys.
+      # Optional, type-defined per-node data. Shape:
+      #
+      #   nodeData.<nodeName> = <arbitrary attrset>;
+      #
+      # The framework validates the keys and creates an entry for every
+      # serving node. It does not interpret the entry contents.
       nodeData = { ... };
     };
   };
@@ -175,6 +179,23 @@ Framework-owned fields are added around the type options:
 | `description` | default `""` | no | documentation for users and tooling |
 | `servingRoles` | default `[ ]` | no | service roles allowed to serve the endpoint; empty means all selected nodes |
 | `intents.visibility` | default `"cluster"` | yes, override | intended audience |
+
+### Resolver inputs
+
+| Input | Contract |
+| --- | --- |
+| `endpoint` | merged common endpoint fields and the selected type options |
+| `servingNodes` | attrset keyed by node name; values are the resolved node objects |
+| `service` | the resolved service object; `name`, `selectors` (resolved node names), and `roles` (role name -> resolved node names) are guaranteed |
+| `cluster` | the current cluster configuration |
+| `clusterConfig` | the complete pre-resolution cluster configuration |
+
+`servingNodes` is an attrset. Resolvers must not rely on declaration order. The values are the same resolved node objects used elsewhere in
+ClusterConfig; `node.name` matches the attrset key.
+
+The `addressSelector` and `bindSelector` types used by `ip` are the selectors described
+under [Address and bind selectors](#address-and-bind-selectors); no separate selector
+vocabulary is introduced here.
 
 ## `ip` endpoints
 
@@ -309,11 +330,11 @@ config.extensions.endpointTypes.metrics = {
     };
 
     resolve = { endpoint, servingNodes, service, cluster, clusterConfig }: {
-      targets = builtins.map (node: {
-        node = node.name;
+      targets = builtins.attrValues (builtins.mapAttrs (nodeName: node: {
+        node = nodeName;
         path = endpoint.path;
         format = endpoint.format;
-      }) servingNodes;
+      }) servingNodes);
     };
   };
 
@@ -324,10 +345,14 @@ config.extensions.endpointTypes.metrics = {
 };
 ```
 
-Every resolver must use `servingNodes` for node-scoped targets. A target that carries a `node`
-field must name a serving node. If the type has a per-node bind, the resolver returns `nodeData`
-keyed by serving node; the framework merges it into the resolved `servingNodes` attrset. A type
-without a bind does not need `nodeData`.
+Every resolver must use `servingNodes` for node-scoped targets. The target schema is
+type-defined; built-in targets use serving-node names, while extension types own their target
+shape and validation. `nodeData.<nodeName>` is the complete, type-defined per-node entry; its
+contents are not interpreted by the framework. If the type has a per-node bind, its resolver
+returns that value in `nodeData.<nodeName>` and validates it itself. The framework only checks
+that node-data keys are serving-node names and creates `{ }` entries for omitted nodes. A type
+without per-node data may omit `nodeData`. A resolver that produces no names may omit `names`
+or return `{ }`; both are equivalent.
 
 Use it like a built-in type:
 
@@ -446,12 +471,14 @@ The framework validates roles and computes a serving-node set:
 
 ```text
 servingRoles == [ ]:
-  servingNodes = service-selected nodes
+  servingNodeNames = service-selected nodes
 
 otherwise:
-  roleNodes = union(service.roles.<role> for role in servingRoles)
-  every node in roleNodes must be service-selected
-  servingNodes = roleNodes
+  roleNodeNames = union(service.roles.<role> for role in servingRoles)
+  every node in roleNodeNames must be service-selected
+  servingNodeNames = roleNodeNames
+
+servingNodes = attrset keyed by servingNodeNames
 ```
 
 - `servingRoles` defaults to `[ ]`, which means every service-selected node serves the endpoint.
@@ -471,8 +498,8 @@ otherwise:
 - A disabled optional endpoint is not resolved, so it produces no serving nodes, targets, binds,
   or names.
 
-The resolved `servingNodes` is an attrset keyed by node name. Each entry holds resolved
-node-local data, including `bind` where the endpoint type has a bind:
+The resolved `servingNodes` is an attrset keyed by node name. Each entry is the
+type-defined `nodeData` for that node. For the built-in types:
 
 ```nix
 servingNodes = {
@@ -481,9 +508,15 @@ servingNodes = {
 };
 ```
 
-A type resolver receives the serving nodes as resolved node objects and may return `nodeData`;
-the framework merges it into `servingNodes`. The endpoint-level `bind` remains the declaration;
-service implementations read the local value from `servingNodes.<node>.bind`.
+A type resolver receives `servingNodes` as node objects keyed by node name and may return
+`nodeData`. The framework copies each `nodeData.<node>` into the resolved map and creates
+`{ }` for nodes the resolver omits. It validates only that supplied keys belong to the
+serving-node set. The contents, including `bind`, are owned by the endpoint type.
+
+The built-in `ip` and `hostname` resolvers resolve and validate their own per-node bind. The
+`unix` resolver has no bind and returns empty entries. Extension types own any bind or node-data
+validation they define. The endpoint-level `bind` remains the declaration; service
+implementations read the local value from `servingNodes.<node>.bind` for the built-in types.
 
 `servingNodes` is the common scope for endpoint resolution:
 
@@ -493,7 +526,7 @@ service implementations read the local value from `servingNodes.<node>.bind`.
 | `ip` with a cluster `address` selector | no, the cluster address remains the target | yes, `servingNodes.<node>.bind` |
 | `hostname` | no address target; the name remains cluster-scoped | yes, `servingNodes.<node>.bind` |
 | `unix` | yes, one target per serving node | no bind; the path is the socket |
-| extension type | resolver must use `servingNodes` for node-scoped targets | type-defined; return `nodeData` if it has a bind |
+| extension type | resolver must use `servingNodes` for node-scoped targets | type-defined; may return arbitrary `nodeData` |
 
 For a node-backed endpoint, restricting only the bind would advertise addresses on nodes that do
 not listen. Targets and binds therefore use the same serving-node set. A cluster address is the
@@ -612,7 +645,11 @@ external:
 ```nix
 let
   db = config.clusterConfig.clusters.this.services.vault.endpoints.requires.database;
-  target = builtins.head db.targets;
+  target =
+    if builtins.length db.targets != 1 then
+      throw "vault.database: expected exactly one target, got ${toString (builtins.length db.targets)}"
+    else
+      builtins.head db.targets;
   host =
     if target ? hostname then target.hostname
     else if target ? name && target.name != null then target.name
@@ -666,8 +703,8 @@ bind = { address = "primary"; }; # local address by name
 bind = { tags = [ "svc" ]; };    # exactly one local address with all tags
 ```
 
-`bind` is a declaration. It is resolved independently on every serving node into
-`servingNodes.<node>.bind`:
+`bind` is a declaration. For `ip`, its resolver resolves it independently on every serving
+node into `servingNodes.<node>.bind`:
 
 ```nix
 bind = "any" | "loopback" | <resolved address object>;
@@ -676,7 +713,8 @@ bind = "any" | "loopback" | <resolved address object>;
 The address object is the same shape as a resolved node address. `{ address = ... }` and
 `{ tags = ... }` are alternatives; tags are a conjunction. Bind never selects a cluster address,
 never selects a node, and never creates targets. A name or tag selector must match exactly one
-local address on every serving node; a missing or ambiguous match is an error.
+local address on every serving node; a missing or ambiguous match is an error. These checks run
+in the built-in `ip` resolver. The framework does not inspect `servingNodes.<node>.bind`.
 
 | Endpoint | `bind` default |
 | --- | --- |
@@ -684,7 +722,7 @@ local address on every serving node; a missing or ambiguous match is an error.
 | `ip` with a cluster `address` selector | **required** |
 | `hostname` | `"any"`; declaration-only; only `"any"` or `"loopback"` |
 | `unix` | no bind; the path is the socket |
-| extension type | type-defined; return `nodeData` if it has a bind |
+| extension type | type-defined; arbitrary `nodeData` |
 
 Defaulting to the endpoint's address is deliberately specific: a service listens on the
 address it advertises, not on every interface, unless it asks for `"any"`. For a cluster
@@ -707,7 +745,8 @@ local bind that covers it, per serving node:
 
 `"any"` on a local target, a different address, or `"loopback"` on a `node` target is an
 error. Mixed local and non-local targets on one node are errors because one bind cannot
-satisfy both. The check applies only when visibility is explicitly local. See
+satisfy both. The check applies only when visibility is explicitly local and is performed by
+the built-in `ip` resolver. See
 [D29](Decisions.md#d29-local-target-visibility-constrains-bind).
 
 **Endpoint visibility may exceed target visibility.** A public endpoint backed by a
@@ -729,13 +768,31 @@ config.extensions.nameTypes.dns = {
 };
 ```
 
-The name type’s `options` define the shape of the resolved name entry. Resolved entries are
-**flat**: the fields are inserted directly into `network.names.<nameType>.<fqdn>`, not nested
-under an `options` attribute.
+The name type’s `options` define only the **type-specific** fields of a name entry. Resolved
+entries are **flat**: the fields are inserted directly into `network.names.<nameType>.<fqdn>`,
+not nested under an `options` attribute.
+
+The full name schema has three layers:
+
+| Field | Owner | Endpoint `names` result | `network.names` aggregate |
+| --- | --- | --- | --- |
+| `canonical`, `aliases`, `aliasOf` | name type | yes | yes |
+| `managed` | framework | yes | yes |
+| `visibility` | framework aggregate | no | yes |
+| `endpoints` | framework aggregate | no | yes |
+| `addresses` | framework aggregate | no | yes |
+
+- `managed` is a common framework field, not a `dns`-specific option. `ip` names are managed;
+  `hostname` names are unmanaged.
+- `visibility` is derived as the minimum endpoint visibility. Users override it through the
+  endpoint’s `intents.visibility`, not through a separate name option.
+- `endpoints` contains full resolved endpoint objects.
+- `addresses` contains the endpoints’ **target addresses**, never their per-node bind values.
+- Name providers receive the complete aggregate entry, including these framework fields.
 
 `network.names.<nameType>` and `names.provide.<nameType>` are generated only for registered
 name types. Unknown name types fail during evaluation. Future name types can define different
-fields; for example, a Unix socket name type need not have `aliases`.
+type-specific fields; for example, a Unix socket name type need not have `aliases`.
 
 ## Exposed names
 
@@ -791,7 +848,7 @@ network.names.dns."api.kubernetes.lab.example.com" = {
   managed = true;
   visibility = "cluster";
   endpoints = [ <full resolved endpoint object> ];
-  addresses = [ <full resolved address object> ];
+  addresses = [ <target address object> ];
   aliases = [ "k8s-api.lab.example.com" ];
   aliasOf = null;
 };
@@ -806,7 +863,9 @@ entries.
 - Name providers process the flat list and ignore the `aliases` field, so an alias is realized
   once from its own entry.
 - `visibility` is the **minimum** across contributing endpoints.
-- `endpoints` and `addresses` are full resolved objects.
+- `endpoints` contains full resolved endpoint objects.
+- `addresses` contains the endpoints’ **target addresses**, never `servingNodes.<node>.bind`
+  values. Unmanaged `hostname` names have `addresses = [ ]`.
 - A managed and unmanaged endpoint claiming the same FQDN is a conflict.
 - External dependency bindings are not aggregated.
 
@@ -832,8 +891,8 @@ the declaration, the serving nodes, and the resolved addresses, names, or type-s
   selection and `servingRoles`.
 - A node without the referenced address is an error naming the node and the address.
 - **An endpoint without a resolvable target is an error.** A wildcard bind is not a target.
-- `targets` is always a list. The number of targets
-  follows the address selector and serving-node set.
+- `targets` is always a list. The number of targets follows the address selector and
+  serving-node set. List order is not semantic.
 
 The resolved endpoint also carries the per-node serving-node map:
 
@@ -844,8 +903,8 @@ servingNodes = {
 };
 ```
 
-The endpoint-level `bind` is the declaration; `servingNodes.<node>.bind` is the resolved local
-value. A service implementation on a node reads its own entry.
+The endpoint-level `bind` is the declaration; for built-in `ip` and `hostname`, the resolved
+local value is `servingNodes.<node>.bind`. A service implementation on a node reads its own entry.
 
 ## Resolved view (for implementations)
 
@@ -941,13 +1000,14 @@ names = {
 };
 ```
 
-A `unix` endpoint has `path`, `targets`, `servingNodes` entries without `bind`, and no names.
-An extension type has its own fields, `targets`, optionally `names`, and `servingNodes` entries
-with `bind` and/or type-specific `options`.
+A `unix` endpoint has `path`, `targets`, empty `servingNodes` entries, and no names.
+An extension type has its own fields, `targets`, optional `names`, and arbitrary type-defined
+`servingNodes` entries.
 
 ## Targets
 
-Endpoint targets are always a list.
+Endpoint targets are always a list. List order is not semantic; consumers must not use the
+first target as a selection mechanism.
 
 | Endpoint | Target count |
 | --- | --- |
@@ -1002,9 +1062,10 @@ at that point. Names are aggregated after endpoints; name providers filter names
   addresses, the initial node configuration, and the pre-resolution `clusterConfig`.
 - The framework computes the serving-node set from service selection and `servingRoles` before
   calling the type resolver; resolvers receive the resolved node objects explicitly.
-- The framework merges resolver `nodeData` into the resolved `servingNodes` attrset. Supplied
-  keys must belong to the serving-node set; a type with a bind must supply one entry per serving
-  node. Any target with a `node` field must name a serving node.
+- The framework creates `servingNodes` entries for every serving node and copies resolver
+  `nodeData.<node>` into them. Supplied keys must belong to the serving-node set; missing entries
+  become `{ }`. The framework does not inspect node-data contents. Target and bind validation is
+  owned by the endpoint type; the built-in resolvers perform their own checks.
 - `hostname` endpoints resolve from the literal name and do not read addresses.
 - `unix` endpoints resolve per serving node.
 - An extension resolver receives `endpoint`, `servingNodes`, `service`, `cluster`, and
@@ -1019,7 +1080,8 @@ at that point. Names are aggregated after endpoints; name providers filter names
 
 Limits:
 
-- One bind per serving node. Multiple listeners require multiple endpoints.
+- A built-in endpoint with a bind has one bind per serving node. Multiple listeners require
+  multiple endpoints.
 - No endpoint tags; `intents.visibility` is the only endpoint intent.
 - No runtime discovery, health checking, load balancing, or failover.
 
@@ -1069,7 +1131,11 @@ services.vault.endpoints.requires.database = {
 # vault NixOS module
 let
   db = config.clusterConfig.clusters.this.services.vault.endpoints.requires.database;
-  target = builtins.head db.targets;
+  target =
+    if builtins.length db.targets != 1 then
+      throw "vault.database: expected exactly one target, got ${toString (builtins.length db.targets)}"
+    else
+      builtins.head db.targets;
   host =
     if target ? hostname then target.hostname
     else if target ? name && target.name != null then target.name

@@ -221,13 +221,15 @@ An endpoint type defines an `expose` schema, a `dependency` schema, and a resolv
 }
 ```
 
-Resolvers receive the serving nodes and must generate node-scoped targets from them. Per-node
-bind data is returned as `nodeData`.
+Resolvers receive `servingNodes` as an attrset keyed by node name and must generate
+node-scoped targets from it. `nodeData.<nodeName>` is arbitrary, type-defined per-node data;
+the framework validates only its keys and creates empty entries for omitted nodes.
 
 ### 5. Name Types (`extensions.nameTypes`)
 
-Register a name type. Built-in `dns` defines the flat fields of a DNS name entry. A name type
-defines its resolved entry schema; entries are flat in `network.names.<nameType>`. See
+Register a name type. Built-in `dns` defines the flat type-specific fields of a DNS name entry. A
+name type defines only its type-specific resolved entry schema; entries are flat in
+`network.names.<nameType>`, and the framework adds `managed` plus aggregate metadata. See
 [Name Providers](NameProviders.md#name-types).
 
 ```nix

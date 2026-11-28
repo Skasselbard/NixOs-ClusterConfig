@@ -206,7 +206,7 @@ This document records design decisions that are not obvious from the code, in pa
 
 **Consequences:**
 
-- `targets` is always a list.
+- `targets` is always a list; list order is not semantic.
 - `requires` and `wants` do not constrain producer target count.
 - `hostname` is one target by construction; a cluster-address `ip` endpoint is one target by construction.
 - A disabled optional endpoint has no targets.
@@ -369,7 +369,7 @@ This document records design decisions that are not obvious from the code, in pa
 
 ## D20: Bind and targets are independent
 
-**Decision:** endpoint targets are derived by the endpoint type resolver from its declaration: `address` for `ip`, `hostname` for `hostname`, `path` for `unix`, and type-specific data for extension types. `bind` describes only what each serving node configures and never creates targets. The endpoint-level `bind` is the declaration; the framework resolves it per serving node into `servingNodes.<node>.bind`. Bind defaults to the selected node address for `ip`, is required when the address is a cluster address, and is absent for `unix`. A `hostname` endpoint allows only `"any"` or `"loopback"`, is declaration-only, and defaults to `"any"`. Extension types that have a bind return per-node `nodeData`.
+**Decision:** endpoint targets are derived by the endpoint type resolver from its declaration: `address` for `ip`, `hostname` for `hostname`, `path` for `unix`, and type-specific data for extension types. `bind` describes only what each serving node configures and never creates targets. For `ip`, the endpoint-level `bind` is the declaration; the built-in resolver resolves it per serving node into `servingNodes.<node>.bind`. Bind defaults to the selected node address for `ip`, is required when the address is a cluster address, and is absent for `unix`. A `hostname` endpoint allows only `"any"` or `"loopback"`, is declaration-only, and defaults to `"any"`. Extension types own their per-node data and any bind semantics; they return arbitrary entries under `nodeData.<nodeName>`.
 
 **Context:** an earlier model let bind and target drift into one another and left `bind = "any"` endpoints without a target. A cluster address or a hostname has one target but may have several local binds, so a single global target cannot carry bind.
 
@@ -386,11 +386,11 @@ This document records design decisions that are not obvious from the code, in pa
 - `source` is removed.
 - An endpoint without a resolvable target is an error.
 - Bind and address may differ for proxies, NAT, or VIPs.
-- Resolved `servingNodes` is an attrset keyed by node name; each entry may carry `bind`.
-- A name or tag bind selector must match exactly one local address on every serving node.
-- `hostname` bind is a cluster declaration with default `"any"`.
-- `unix` has no bind.
-- D29 constrains bind for local target visibility.
+- Resolved `servingNodes` is an attrset keyed by node name; each entry is type-defined `nodeData`. The built-in `ip` and `hostname` entries carry `bind`.
+- A name or tag bind selector must match exactly one local address on every serving node; the built-in `ip` resolver enforces this.
+- `hostname` bind is a cluster declaration with default `"any"`; its resolver enforces the allowed values.
+- `unix` has no bind and uses empty entries.
+- D29 constrains bind for local target visibility in the built-in `ip` resolver.
 - `openFirewall` is not part of the endpoint schema.
 
 ## D21: Endpoints carry no tags
@@ -579,7 +579,7 @@ Mixed local and non-local targets on one node are an error because one bind cann
 **Consequences:**
 
 - This is a narrow validation exception to D6 and D20; it creates no routes or firewall rules.
-- The check runs once per serving node after resolution.
+- The check runs once per serving node after resolution in the built-in `ip` resolver.
 - `hostname` endpoints are unaffected: they have no address target and allow only `any`/`loopback`.
 - Endpoint visibility may exceed target visibility for non-local targets; the model does not shrink or reject it. Proxy/NAT/LB divergence is valid, and the user is responsible for reachability.
 
@@ -606,7 +606,7 @@ Mixed local and non-local targets on one node are an error because one bind cann
 
 ## D31: Endpoint types are extension types
 
-**Decision:** endpoint types are registered under `extensions.endpointTypes.<type>`. Built-in `ip`, `hostname`, and `unix` use the same mechanism. A type definition provides `expose` options and resolver plus a `dependency` schema; there is no built-in `custom` type. A missing endpoint type removes its `exposes.<type>` path and fails during evaluation. Every resolver receives the serving-node set and must generate node-scoped targets from it; per-node bind data is returned as `nodeData`.
+**Decision:** endpoint types are registered under `extensions.endpointTypes.<type>`. Built-in `ip`, `hostname`, and `unix` use the same mechanism. A type definition provides `expose` options and resolver plus a `dependency` schema; there is no built-in `custom` type. A missing endpoint type removes its `exposes.<type>` path and fails during evaluation. Every resolver receives the serving-node set as an attrset keyed by node name and must generate node-scoped targets from it. Each resolver returns arbitrary type-defined data under `nodeData.<nodeName>` and validates its own target and node-data semantics.
 
 **Context:** the earlier fixed `custom` type made one escape hatch special and could not support new dependencies or name types.
 
@@ -621,8 +621,8 @@ Mixed local and non-local targets on one node are an error because one bind cann
 
 - Custom endpoint documentation is an extension example, not a built-in type.
 - Endpoint type definitions are evaluated before service endpoint options are generated.
-- Endpoint types can return targets, names, and per-node `nodeData`.
-- The framework validates `servingNodes` and rejects targets whose `node` is not serving.
+- Endpoint types can return targets, names, and arbitrary per-node `nodeData`.
+- The framework validates `nodeData` keys and entry completeness; endpoint types own target and bind validation.
 
 ## D32: Endpoint type options are split by audience
 
@@ -646,7 +646,7 @@ Mixed local and non-local targets on one node are an error because one bind cann
 
 ## D33: Name aggregates are typed and complete
 
-**Decision:** names are aggregated as `network.names.<nameType>.<fqdn>`. Name types are registered under `extensions.nameTypes.<type>` and define the flat option fields of a name entry. The aggregate is a complete flat list of canonical names, aliases, and standalone aliases. Canonical entries keep `aliases` as navigation references; alias entries carry `aliasOf`. Name providers process the flat list and ignore the `aliases` field, so each FQDN is realized once.
+**Decision:** names are aggregated as `network.names.<nameType>.<fqdn>`. Name types are registered under `extensions.nameTypes.<type>` and define only the type-specific flat fields of a name entry. The framework adds `managed` to name entries; the aggregate adds `visibility`, `endpoints`, and `addresses`. The aggregate is a complete flat list of canonical names, aliases, and standalone aliases. Canonical entries keep `aliases` as navigation references; alias entries carry `aliasOf`. Name providers process the flat list and ignore the `aliases` field, so each FQDN is realized once.
 
 **Context:** a canonical-only list hid aliases, while expanding aliases from canonical entries duplicated realization and made provider filters inconsistent. Name-specific fields differ by type; a Unix socket name need not have aliases.
 
@@ -660,8 +660,11 @@ Mixed local and non-local targets on one node are an error because one bind cann
 **Consequences:**
 
 - `network.names.dns` is the current aggregate.
-- Name entries are flat; name type options are only used in the extension definition.
-- Name providers receive alias entries directly.
+- Name entries are flat; name type options define only type-specific fields.
+- `managed` is a framework field; `visibility`, `endpoints`, and `addresses` are aggregate metadata.
+- `visibility` is derived from endpoint visibility; users override it through endpoint `intents.visibility`.
+- `addresses` contains target addresses, never per-node bind values.
+- Name providers receive alias entries and the complete aggregate entry directly.
 - `hostname` names are unmanaged entries.
 - Alias-only names have `canonical = false` and `aliasOf = null`.
 
@@ -686,7 +689,7 @@ Mixed local and non-local targets on one node are an error because one bind cann
 
 ## D35: Name types are extension types
 
-**Decision:** name types are registered under `extensions.nameTypes.<type>`. A name type defines the flat option schema for name entries of that type. Built-in `dns` defines `canonical`, `aliases`, and `aliasOf`; a future type may define different fields or none. `network.names.<nameType>` and `names.provide.<nameType>` exist only for registered name types.
+**Decision:** name types are registered under `extensions.nameTypes.<type>`. A name type defines only the type-specific flat option schema for name entries of that type. Built-in `dns` defines `canonical`, `aliases`, and `aliasOf`; a future type may define different fields or none. The framework adds `managed` to entries, and the name aggregate adds `visibility`, `endpoints`, and `addresses`. `network.names.<nameType>` and `names.provide.<nameType>` exist only for registered name types.
 
 **Context:** names are not only a string: DNS names need canonical/alias semantics, while other name types may need service/protocol data or no aliases at all.
 
@@ -699,13 +702,15 @@ Mixed local and non-local targets on one node are an error because one bind cann
 
 **Consequences:**
 
-- Resolved name entries are flat; name type `options` are only used in the extension definition.
+- Resolved name entries are flat; name type `options` define only type-specific fields.
+- `managed` is a framework name-entry field, not a name-type option.
+- `visibility`, `endpoints`, and `addresses` are added by the name aggregate.
 - Unknown name types are evaluation errors.
 - Name providers receive complete flat entries for each registered type.
 
 ## D36: Endpoint serving roles are optional and maintainer-owned
 
-**Decision:** a service maintainer may set `servingRoles` on an exposed endpoint. It is a list of service-declared role names and defaults to `[ ]`. The framework validates that every node in those roles is service-selected, then computes `servingNodes` as the union of the role node sets; empty `servingRoles` means every service-selected node serves the endpoint. The resolved `servingNodes` is an attrset keyed by node name, containing per-node bind and type-specific data. The cluster user controls role membership through role filters but cannot override `servingRoles`. A disabled optional endpoint skips all of this.
+**Decision:** a service maintainer may set `servingRoles` on an exposed endpoint. It is a list of service-declared role names and defaults to `[ ]`. The framework validates that every node in those roles is service-selected, then computes `servingNodes` as the union of the role node sets; empty `servingRoles` means every service-selected node serves the endpoint. The resolved `servingNodes` is an attrset keyed by node name; its entries are type-defined, with built-in `ip`/`hostname` carrying `bind`. The cluster user controls role membership through role filters but cannot override `servingRoles`. A disabled optional endpoint skips all of this.
 
 **Context:** complex services have roles, and an endpoint often belongs to only some of them. Kubernetes must expose its API on control-plane nodes, not workers. Simple services have no roles and still need endpoints, so role affinity must be optional. Filtering only the bind would advertise node addresses on nodes that do not listen.
 
@@ -726,8 +731,8 @@ Mixed local and non-local targets on one node are an error because one bind cann
 - Unknown role names are static registration errors.
 - Every enabled endpoint must have at least one serving node.
 - A disabled optional endpoint produces no `servingNodes`, targets, binds, or names.
-- The resolved serving-node set is passed to type resolvers as node objects; the final endpoint exposes it as the `servingNodes` attrset.
-- Extension resolvers receive the serving nodes and return `nodeData`; the framework validates keys and target node names.
+- The resolved serving-node set is passed to type resolvers as an attrset of node objects keyed by node name; the final endpoint exposes it as the `servingNodes` attrset.
+- Extension resolvers receive the serving nodes and return arbitrary `nodeData`; the framework validates keys and entry completeness, while the endpoint type owns target and bind semantics.
 - For node-backed endpoints, roles restrict both address targets and binds.
 - For cluster-address endpoints, roles restrict bind but not the single cluster target.
 - `hostname` listener placement can be role-restricted, but its name remains global.
