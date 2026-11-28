@@ -89,7 +89,7 @@ This document records design decisions that are not obvious from the code, in pa
 **Consequences:**
 
 - An endpoint with `address = { cluster = …; }` requires a cluster address. If none exists, resolution fails.
-- Consumers cannot infer redundancy from the address selector or `cardinality`.
+- Consumers cannot infer redundancy from the address selector.
 - A service that wants failover configures it explicitly and documents it.
 
 ## D6: Visibility is intent, not reachability
@@ -191,24 +191,27 @@ This document records design decisions that are not obvious from the code, in pa
 - An inputless provider (`inputOptions = null`) has no input level; its addresses are flat and its resolved `input` is `null`.
 - Services never fall back to `primary` implicitly.
 
-## D11: Cardinality is required and selection never falls back
+## D11: Endpoint targets are lists and selection never falls back
 
-**Decision:** every exposed endpoint has a cardinality (`one` or `many`), validated after resolution. Endpoint types declare the cardinality policy: `ip`, `unix`, and extension types require it; `hostname` is fixed to `one`. A selector that matches several values where one is required is an error; no consumer or resolver picks a first or arbitrary match.
+**Decision:** every exposed endpoint resolves `targets` as a list. `ip` with a cluster `address` selector and `hostname` produce one target; `ip` with a node `address` selector and `unix` produce one target per serving node. A selector that could match several values where one is required is an error; no consumer or resolver picks a first or arbitrary match. A service that requires exactly one target asserts that in its implementation.
 
-**Context:** tag selectors and inference can match several addresses. Consumers need a contract they can rely on without re-checking every producer.
+**Context:** a cardinality field was considered so a service maintainer could declare “one” or “many”. The target count is determined by the cluster-specific address selector and the serving-node set, so a registration-only field predicted topology instead of describing the resolved endpoint.
 
 **Reasoning:**
 
 - Nix attribute order is sorted, not meaningful. Picking the first match makes behaviour depend on naming and hides configuration mistakes.
-- A single required declaration keeps the contract in one place instead of in every consumer.
-- Failing at resolution is cheaper than debugging a wrong address at runtime.
+- The number of targets is already derivable from the endpoint type, address selector, and serving-node set.
+- Keeping a separate cardinality field duplicates that derivation and spreads into requirements, endpoint types, and extension types.
+- A service with a genuine single-target requirement can validate its own resolved target list and produce a service-specific error.
 
 **Consequences:**
 
-- Tag and inference selectors that match several values where one is required are errors.
-- `wants` degrades to `null` only when the endpoint is absent; a cardinality violation is an error, and `requires` fails.
-- `hostname` endpoints have no cardinality field; the resolved endpoint is always `one`.
-- Consumers use a shared helper that mirrors the validator.
+- `targets` is always a list.
+- `requires` and `wants` do not constrain producer target count.
+- `hostname` is one target by construction; a cluster-address `ip` endpoint is one target by construction.
+- A disabled optional endpoint has no targets.
+- Tag and inference selectors that match several values are still errors where one value is required.
+- A service-specific single-target check runs in the service implementation, not in the framework.
 
 ## D12: No compatibility layer for serviceAddresses
 
@@ -345,7 +348,7 @@ This document records design decisions that are not obvious from the code, in pa
 
 ## D19: Endpoints are type-first
 
-**Decision:** an endpoint is declared as `exposes.<type>.<name>`. The type is part of the attribute path, not a field. Built-in and extension endpoint types are registered under `extensions.endpointTypes.<type>`; an unregistered type has no path and fails during evaluation. The framework contributes common registration fields (`required`, `cardinality`, `description`) and a shared `intents.visibility`; the endpoint type contributes `expose.options.registration`, `expose.options.declaration`, and `expose.options.shared`.
+**Decision:** an endpoint is declared as `exposes.<type>.<name>`. The type is part of the attribute path, not a field. Built-in and extension endpoint types are registered under `extensions.endpointTypes.<type>`; an unregistered type has no path and fails during evaluation. The framework contributes common registration fields (`required`, `description`, `servingRoles`) and a shared `intents.visibility`; the endpoint type contributes `expose.options.registration`, `expose.options.declaration`, and `expose.options.shared`.
 
 **Context:** a discriminator field and a two-level `options`/`userOnly` split both obscured who may set what. The type path plus three option namespaces makes registration and cluster declaration explicit.
 
@@ -354,7 +357,7 @@ This document records design decisions that are not obvious from the code, in pa
 - The path names the type without a second source of truth.
 - Extension types and built-ins use the same mechanism; a custom endpoint is just another type.
 - `registration`, `declaration`, and `shared` match the three real audiences.
-- `required` and `cardinality` are service-implementation decisions and never user options.
+- `required`, `description`, and `servingRoles` are service-implementation decisions and never user options.
 - `intents.visibility` is shared: the registration supplies the default, the cluster user may override it.
 
 **Consequences:**
@@ -362,19 +365,20 @@ This document records design decisions that are not obvious from the code, in pa
 - `custom` is not a built-in endpoint type; it is documented as an extension example.
 - An endpoint type that is not loaded has no `exposes.<type>` option.
 - `ip.address` and `ip.bind` live in `expose.options.declaration`; an IP endpoint cannot be enabled with `{}`.
-- `hostname` uses `cardinality = "fixed-one"` and has no cardinality field.
+- `hostname` resolves one target from its literal hostname.
 
 ## D20: Bind and targets are independent
 
-**Decision:** endpoint targets are derived by the endpoint type resolver from its declaration: `address` and `bind` for `ip`, `path` for `unix`, and type-specific data for extension types. `bind` describes only what the serving node configures and never creates targets. Bind defaults to the selected node address for `ip`, is required when the address is a cluster address, and is the path for `unix`. A `hostname` endpoint allows only `"any"` or `"loopback"`.
+**Decision:** endpoint targets are derived by the endpoint type resolver from its declaration: `address` for `ip`, `hostname` for `hostname`, `path` for `unix`, and type-specific data for extension types. `bind` describes only what each serving node configures and never creates targets. The endpoint-level `bind` is the declaration; the framework resolves it per serving node into `servingNodes.<node>.bind`. Bind defaults to the selected node address for `ip`, is required when the address is a cluster address, and is absent for `unix`. A `hostname` endpoint allows only `"any"` or `"loopback"`, is declaration-only, and defaults to `"any"`. Extension types that have a bind return per-node `nodeData`.
 
-**Context:** an earlier `source` field overlapped with cardinality and left `bind = "any"` endpoints without a target.
+**Context:** an earlier model let bind and target drift into one another and left `bind = "any"` endpoints without a target. A cluster address or a hostname has one target but may have several local binds, so a single global target cannot carry bind.
 
 **Reasoning:**
 
 - Serving and advertising are different questions.
-- Defaulting to `"any"` is less specific and security relevant; defaulting to the selected address is the least-privilege choice.
+- Defaulting to the resolved target address is less specific and security relevant; defaulting to the selected address is the least-privilege choice.
 - A cluster VIP exists only on one node, so it cannot be a bind default.
+- A per-node map gives each service module the concrete local bind without duplicating targets.
 - Endpoint-level firewall behavior is removed; services own firewall policy.
 
 **Consequences:**
@@ -382,6 +386,10 @@ This document records design decisions that are not obvious from the code, in pa
 - `source` is removed.
 - An endpoint without a resolvable target is an error.
 - Bind and address may differ for proxies, NAT, or VIPs.
+- Resolved `servingNodes` is an attrset keyed by node name; each entry may carry `bind`.
+- A name or tag bind selector must match exactly one local address on every serving node.
+- `hostname` bind is a cluster declaration with default `"any"`.
+- `unix` has no bind.
 - D29 constrains bind for local target visibility.
 - `openFirewall` is not part of the endpoint schema.
 
@@ -444,7 +452,7 @@ This document records design decisions that are not obvious from the code, in pa
 
 ## D24: Requirements use explicit endpoint types
 
-**Decision:** `requires` and `wants` declare `types`, an optional `cardinality`, and an optional `external` flag. They do not name a service, endpoint, address, or port, and they do not use capability names or maintainer-side option maps. The cluster user binds a requirement type-first: the selected type branch contains the framework `service`/`endpoint` fields plus that type's `dependency.options`; an external binding uses the selected type's `dependency.external.options`. `requires` must be bound; `wants` may be `null`.
+**Decision:** `requires` and `wants` declare `types` and an optional `external` flag. They do not name a service, endpoint, address, or port, and they do not use capability names or maintainer-side option maps. The cluster user binds a requirement type-first: the selected type branch contains the framework `service`/`endpoint` fields plus that type's `dependency.options`; an external binding uses the selected type's `dependency.external.options`. `requires` must be bound; `wants` may be `null`.
 
 **Context:** a fixed `network`/`unix`/`custom` requirement kind cannot describe extension endpoint types. An options map at registration would force the maintainer to choose binding details that belong to the cluster user.
 
@@ -462,7 +470,8 @@ This document records design decisions that are not obvious from the code, in pa
 - Every type in `types` must be registered.
 - Type-specific binding options come from the endpoint type's `dependency.options` and `dependency.external.options`.
 - External bindings are allowed only when `external = true`.
-- External bindings have cardinality one, are never published, and never warn.
+- External bindings resolve to one external target, are never published, and never warn.
+- A binding does not constrain producer target count; a service validates the target list it needs.
 - `wants` degrades to `null` only when unbound or absent; a bound but broken endpoint is an error.
 - External bindings do not appear in `network.names`.
 
@@ -510,7 +519,7 @@ This document records design decisions that are not obvious from the code, in pa
 
 ## D27: Hostname endpoints are name-backed and unmanaged
 
-**Decision:** `hostname` is a name-backed exposed endpoint. It requires a literal `hostname` and `port`, permits optional literal `aliases`, forbids `address`, the derived `name` submodule, and `path`, allows only `bind = "any" | "loopback"`, and is fixed to cardinality `one` without declaring it. Its serving nodes are the service-selected nodes, optionally restricted by `servingRoles`. Its names are aggregated as unmanaged `dns` names.
+**Decision:** `hostname` is a name-backed exposed endpoint. It requires a literal `hostname` and `port`, permits optional literal `aliases`, forbids `address`, the derived `name` submodule, and `path`, allows only `bind = "any" | "loopback"` as a cluster declaration, and resolves one literal target. Its serving nodes are the service-selected nodes, optionally restricted by `servingRoles`. Its bind defaults to `"any"` and is resolved per serving node. Its names are aggregated as unmanaged `dns` names.
 
 **Context:** some services are reachable only by name; no evaluable address exists. Overloading `address` with `"none"`/`"dynamic"`/`"external"` would make the type-first `ip` path inaccurate and mix three semantics.
 
@@ -518,13 +527,14 @@ This document records design decisions that are not obvious from the code, in pa
 
 - The target shape being similar to an ip target is fine: the type governs declaration and guarantees, not structural uniqueness.
 - A literal hostname is honest: we cannot realize a name if it cannot be backed with an address.
-- A fixed one cardinality should not be configurable.
+- A literal hostname resolves one target; no count field is needed.
 - Service-selected nodes give `bind` a meaning; the name is still provided externally.
 - Visible unmanaged entries help users and tooling see all endpoint names.
 
 **Consequences:**
 
-- The endpoint resolves to `hostname`, `aliases`, `port`, `bind`, `targets`, and unmanaged `dns` names.
+- The endpoint resolves to `hostname`, `aliases`, `port`, `bind`, `targets`, per-node `servingNodes` entries, and unmanaged `dns` names.
+- `bind` is cluster-declaration-only, defaults to `"any"`, and is resolved into `servingNodes.<node>.bind`.
 - Name providers do not realize it and do not warn.
 - The service implementation owns firewall behavior.
 - Dynamic, Hive-managed names are deferred (D28).
@@ -596,7 +606,7 @@ Mixed local and non-local targets on one node are an error because one bind cann
 
 ## D31: Endpoint types are extension types
 
-**Decision:** endpoint types are registered under `extensions.endpointTypes.<type>`. Built-in `ip`, `hostname`, and `unix` use the same mechanism. A type definition provides `expose` options and resolver plus a `dependency` schema; there is no built-in `custom` type. A missing endpoint type removes its `exposes.<type>` path and fails during evaluation.
+**Decision:** endpoint types are registered under `extensions.endpointTypes.<type>`. Built-in `ip`, `hostname`, and `unix` use the same mechanism. A type definition provides `expose` options and resolver plus a `dependency` schema; there is no built-in `custom` type. A missing endpoint type removes its `exposes.<type>` path and fails during evaluation. Every resolver receives the serving-node set and must generate node-scoped targets from it; per-node bind data is returned as `nodeData`.
 
 **Context:** the earlier fixed `custom` type made one escape hatch special and could not support new dependencies or name types.
 
@@ -605,16 +615,18 @@ Mixed local and non-local targets on one node are an error because one bind cann
 - A registry makes the built-in types a proof of concept for external extensions.
 - A missing type is a normal option-path error.
 - Type-specific dependencies, names, and targets become possible without framework changes.
+- Serving-role affinity must be part of the resolver contract, not something each extension rediscovers.
 
 **Consequences:**
 
 - Custom endpoint documentation is an extension example, not a built-in type.
 - Endpoint type definitions are evaluated before service endpoint options are generated.
-- Endpoint types can return targets and names.
+- Endpoint types can return targets, names, and per-node `nodeData`.
+- The framework validates `servingNodes` and rejects targets whose `node` is not serving.
 
 ## D32: Endpoint type options are split by audience
 
-**Decision:** an endpoint type declares `expose.options.registration`, `expose.options.declaration`, and `expose.options.shared`. `registration` is service-maintainer-only, `declaration` is cluster-user-only, and `shared` is set by registration as defaults and overridable by the cluster user. Framework common fields add `required`, `cardinality`, `description`, and `servingRoles` as registration-only; `intents.visibility` is shared and user-overridable.
+**Decision:** an endpoint type declares `expose.options.registration`, `expose.options.declaration`, and `expose.options.shared`. `registration` is service-maintainer-only, `declaration` is cluster-user-only, and `shared` is set by registration as defaults and overridable by the cluster user. Framework common fields add `required`, `description`, and `servingRoles` as registration-only; `intents.visibility` is shared and user-overridable.
 
 **Context:** a two-way `options`/`userOnly` split could not cleanly express fields that are neither global nor user-only, and it mixed registration and declaration.
 
@@ -623,12 +635,12 @@ Mixed local and non-local targets on one node are an error because one bind cann
 - The namespaces match the real audiences.
 - `ip.address` and `ip.bind` are naturally declaration-only.
 - `ip.port`, `ip.name`, `ip.protocol`, and `ip.scheme` are shared with registration defaults.
-- `required`, `cardinality`, and `servingRoles` remain service-implementation decisions.
+- `required`, `description`, and `servingRoles` remain service-implementation decisions.
 - Role membership is cluster-specific, but the endpoint's affinity to a role is part of the service contract.
 
 **Consequences:**
 
-- The user cannot set `required`, `cardinality`, `description`, or `servingRoles`.
+- The user cannot set `required`, `description`, or `servingRoles`.
 - The user can override visibility and shared settings.
 - An IP endpoint cannot be enabled with `{}` because `address` is declaration-only.
 
@@ -693,7 +705,7 @@ Mixed local and non-local targets on one node are an error because one bind cann
 
 ## D36: Endpoint serving roles are optional and maintainer-owned
 
-**Decision:** a service maintainer may set `servingRoles` on an exposed endpoint. It is a list of service-declared role names and defaults to `[ ]`. The framework computes endpoint `servingNodes` as the service-selected nodes intersected with the union of the listed roles. Empty `servingRoles` means every service-selected node serves the endpoint. The cluster user controls role membership through role filters but cannot override `servingRoles`.
+**Decision:** a service maintainer may set `servingRoles` on an exposed endpoint. It is a list of service-declared role names and defaults to `[ ]`. The framework validates that every node in those roles is service-selected, then computes `servingNodes` as the union of the role node sets; empty `servingRoles` means every service-selected node serves the endpoint. The resolved `servingNodes` is an attrset keyed by node name, containing per-node bind and type-specific data. The cluster user controls role membership through role filters but cannot override `servingRoles`. A disabled optional endpoint skips all of this.
 
 **Context:** complex services have roles, and an endpoint often belongs to only some of them. Kubernetes must expose its API on control-plane nodes, not workers. Simple services have no roles and still need endpoints, so role affinity must be optional. Filtering only the bind would advertise node addresses on nodes that do not listen.
 
@@ -704,15 +716,20 @@ Mixed local and non-local targets on one node are an error because one bind cann
 - The cluster user still controls placement by assigning nodes to roles.
 - Empty `servingRoles` preserves the simple-service case without special-casing.
 - Union semantics are enough; a narrower role expresses an intersection.
+- A strict error for role nodes outside the service selectors prevents silently configuring nodes that do not receive the service.
 - Names are cluster-scoped, so roles must not filter name aggregation or name providers.
 
 **Consequences:**
 
 - `servingRoles` is a framework common registration field; the user cannot set it.
-- `servingNodes` is passed to endpoint type resolvers; extension types do not rediscover it.
-- Unknown roles, empty serving-node sets, and serving roles with unselected nodes are errors.
+- Every node in a serving role must be service-selected; otherwise the endpoint errors.
+- Unknown role names are static registration errors.
+- Every enabled endpoint must have at least one serving node.
+- A disabled optional endpoint produces no `servingNodes`, targets, binds, or names.
+- The resolved serving-node set is passed to type resolvers as node objects; the final endpoint exposes it as the `servingNodes` attrset.
+- Extension resolvers receive the serving nodes and return `nodeData`; the framework validates keys and target node names.
 - For node-backed endpoints, roles restrict both address targets and binds.
 - For cluster-address endpoints, roles restrict bind but not the single cluster target.
 - `hostname` listener placement can be role-restricted, but its name remains global.
-- `network.names` is not partitioned by roles, and role membership is not an automatic
-  name-provider filter.
+- `network.names` is not partitioned by roles, and role membership is not an automatic name-provider filter.
+- `servingRoles` does not influence address providers; keepalived/VRRP participation remains independent (D18).

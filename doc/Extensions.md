@@ -199,8 +199,8 @@ A service becomes a name provider by setting
 ### 4. Endpoint Types (`extensions.endpointTypes`)
 
 Register a new endpoint type. Built-in `ip`, `hostname`, and `unix` use the same mechanism.
-An endpoint type defines an `expose` schema, a `dependency` schema, a cardinality policy, and
-a resolver. See [Service Endpoints](ServiceEndpoints.md#endpoint-type-interface).
+An endpoint type defines an `expose` schema, a `dependency` schema, and a resolver. See
+[Service Endpoints](ServiceEndpoints.md#endpoint-type-interface).
 
 ```nix
 {
@@ -211,16 +211,18 @@ a resolver. See [Service Endpoints](ServiceEndpoints.md#endpoint-type-interface)
         declaration = { ... };
         shared = { ... };
       };
-      resolve = { endpoint, service, cluster, clusterConfig }: { ... };
+      resolve = { endpoint, servingNodes, service, cluster, clusterConfig }: { ... };
     };
     dependency = {
       options = { ... };
       external = { options = { ... }; };
     };
-    cardinality = "declared";
   };
 }
 ```
+
+Resolvers receive the serving nodes and must generate node-scoped targets from them. Per-node
+bind data is returned as `nodeData`.
 
 ### 5. Name Types (`extensions.nameTypes`)
 

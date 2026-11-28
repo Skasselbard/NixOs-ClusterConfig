@@ -50,7 +50,6 @@ Endpoints are **type-first**:
 # Service-maintainer registration
 exposes.ip.api = {
   required = true;
-  cardinality = "one";
   servingRoles = [ "controlPlane" ];
   intents.visibility = "cluster";
 
@@ -69,7 +68,7 @@ exposes.ip.api = {
 # Cluster declaration
 services.kubernetes.endpoints.exposes.ip.api = {
   address = { node = "primary"; };
-  bind = { mode = "any"; };
+  bind = "any";
 
   port = 8443;                    # shared override
   intents.visibility = "site";    # shared override
@@ -127,13 +126,17 @@ config.extensions.endpointTypes.ip = {
 
     resolve = {
       endpoint,       # merged common fields plus type options
-      servingNodes,   # selected service nodes restricted by servingRoles
+      servingNodes,   # resolved node objects restricted by servingRoles
       service,        # service definition and resolved selectors/roles
       cluster,        # current cluster config
       clusterConfig,  # complete pre-resolution cluster config
     }: {
       targets = [ ... ];
       names = { ... };
+
+      # Optional per-node data. The framework merges this into the
+      # resolved servingNodes attrset and validates the keys.
+      nodeData = { ... };
     };
   };
 
@@ -153,9 +156,6 @@ config.extensions.endpointTypes.ip = {
       };
     };
   };
-
-  # "declared" or "fixed-one"
-  cardinality = "declared";
 };
 ```
 
@@ -172,13 +172,9 @@ Framework-owned fields are added around the type options:
 | Field | Registration | User declaration | Meaning |
 | --- | --- | --- | --- |
 | `required` | required, no default | no | whether the service can run without this endpoint |
-| `cardinality` | required when `cardinality = "declared"` | no | `"one"` or `"many"` |
 | `description` | default `""` | no | documentation for users and tooling |
 | `servingRoles` | default `[ ]` | no | service roles allowed to serve the endpoint; empty means all selected nodes |
 | `intents.visibility` | default `"cluster"` | yes, override | intended audience |
-
-`cardinality = "fixed-one"` is fixed by `hostname`; it adds no cardinality field and resolves
-to one. A type with `cardinality = "declared"` requires the service maintainer to declare it.
 
 ## `ip` endpoints
 
@@ -190,7 +186,6 @@ the service maintainer supplies the port, name, and protocol defaults.
 ```nix
 exposes.ip.api = {
   required = true;
-  cardinality = "one";
   servingRoles = [ "controlPlane" ];
   intents.visibility = "cluster";
 
@@ -214,7 +209,7 @@ The service maintainer cannot declare `address` or `bind`; those depend on the c
 ```nix
 services.kubernetes.endpoints.exposes.ip.api = {
   address = { node = "primary"; };
-  bind = { mode = "any"; };
+  bind = "any";
 
   port = 6443;                 # optional override
   intents.visibility = "site"; # optional override
@@ -231,7 +226,6 @@ services.kubernetes.endpoints.exposes.ip.api = {
 | `scheme` | default | override |
 | `port` | default | override |
 | `required` | yes | no |
-| `cardinality` | yes | no |
 | `description` | yes | no |
 | `intents.visibility` | default | override |
 
@@ -250,19 +244,36 @@ exposes.hostname.db = {
   aliases = [ "db-read.example.com" ];
   protocol = "tcp";
   port = 5432;
-  bind = "any";
+};
+```
+
+```nix
+# cluster declaration
+services.database.endpoints.exposes.hostname.db = {
+  bind = "loopback"; # optional; default "any"
 };
 ```
 
 - `hostname` and `port` are required shared settings.
 - `aliases` is optional and literal.
 - `address`, `name`, and `path` are forbidden.
-- `bind` accepts only `"any"` or `"loopback"`; the default is `"any"`.
-- Cardinality is fixed to `"one"` and has no declaration field.
+- `bind` is a cluster declaration with default `"any"` and accepts only `"any"` or `"loopback"`.
 - The serving nodes are the service-selected nodes, optionally restricted by `servingRoles`.
 - The name remains cluster-scoped even when only a subset of nodes serves the listener.
 - The endpoint publishes unmanaged `dns` names. Name providers do not realize or warn about
   them.
+
+| `hostname` field | Registration | Cluster declaration |
+| --- | --- | --- |
+| `hostname` | yes, required | no |
+| `aliases` | optional | override |
+| `protocol` | default | override |
+| `port` | yes, required | override |
+| `bind` | no | optional; default `"any"` |
+| `required` | yes | no |
+| `description` | yes | no |
+| `servingRoles` | default `[ ]`; role names | no |
+| `intents.visibility` | default | override |
 
 ## `unix` endpoints
 
@@ -271,7 +282,6 @@ exposes.hostname.db = {
 ```nix
 exposes.unix.socket = {
   required = false;
-  cardinality = "one";
   intents.visibility = "node";
 
   path = "/run/example/admin.sock";
@@ -279,9 +289,8 @@ exposes.unix.socket = {
 ```
 
 The target is `{ node; path; }`. There is no separate address, name, port, protocol, or bind:
-the path is the socket and the bind at the same time. `unix` produces no names. The socket is
-created on each serving node; `servingRoles` may restrict that set.
-
+the path is the socket. `unix` produces no names. The socket is created on each serving node;
+`servingRoles` may restrict that set.
 
 ## Adding an endpoint type
 
@@ -300,12 +309,11 @@ config.extensions.endpointTypes.metrics = {
     };
 
     resolve = { endpoint, servingNodes, service, cluster, clusterConfig }: {
-      targets = [
-        {
-          path = endpoint.path;
-          format = endpoint.format;
-        }
-      ];
+      targets = builtins.map (node: {
+        node = node.name;
+        path = endpoint.path;
+        format = endpoint.format;
+      }) servingNodes;
     };
   };
 
@@ -313,10 +321,13 @@ config.extensions.endpointTypes.metrics = {
     options = { };
     external = { options = { }; };
   };
-
-  cardinality = "declared";
 };
 ```
+
+Every resolver must use `servingNodes` for node-scoped targets. A target that carries a `node`
+field must name a serving node. If the type has a per-node bind, the resolver returns `nodeData`
+keyed by serving node; the framework merges it into the resolved `servingNodes` attrset. A type
+without a bind does not need `nodeData`.
 
 Use it like a built-in type:
 
@@ -324,7 +335,6 @@ Use it like a built-in type:
 # service definition
 exposes.metrics.prometheus = {
   required = false;
-  cardinality = "one";
   path = "/metrics";
 };
 
@@ -343,7 +353,6 @@ Endpoints are declared as part of a service definition:
 config.extensions.clusterServices.vault.endpoints = {
   exposes.ip.api = {
     required = true;
-    cardinality = "one";
     intents.visibility = "cluster";
     protocol = "tcp";
     port = 8200;
@@ -351,7 +360,6 @@ config.extensions.clusterServices.vault.endpoints = {
 
   requires.database = {
     types = [ "ip" "hostname" ];
-    cardinality = "one";
     external = true;
   };
 
@@ -396,13 +404,13 @@ The cluster user can override:
 The cluster user cannot override:
 
 - `required`;
-- `cardinality`;
 - `description`;
 - `servingRoles`;
 - the endpoint type.
 
 Setting the endpoint to `null` disables an optional endpoint. Required endpoints cannot be
-disabled.
+disabled. A disabled optional endpoint does not resolve serving roles, targets, binds, or names;
+an unknown role name in an endpoint registration is still a static error.
 
 ## Serving nodes and role affinity
 
@@ -413,7 +421,6 @@ serve an endpoint can be a subset of them, selected by role:
 # service definition
 exposes.ip.api = {
   required = true;
-  cardinality = "one";
   servingRoles = [ "controlPlane" ];
   port = 6443;
 };
@@ -435,17 +442,16 @@ services.kubernetes = {
 };
 ```
 
-The framework computes:
+The framework validates roles and computes a serving-node set:
 
 ```text
 servingRoles == [ ]:
   servingNodes = service-selected nodes
 
 otherwise:
-  servingNodes =
-    service-selected nodes
-    ∩
-    union(service.roles.<role> for role in servingRoles)
+  roleNodes = union(service.roles.<role> for role in servingRoles)
+  every node in roleNodes must be service-selected
+  servingNodes = roleNodes
 ```
 
 - `servingRoles` defaults to `[ ]`, which means every service-selected node serves the endpoint.
@@ -454,24 +460,40 @@ otherwise:
   with filters; the service maintainer decides which roles an endpoint uses.
 - Multiple roles are combined as a **union**. `[ "controlPlane" "etcd" ]` means nodes in either
   role, not nodes in both. Define a narrower role when an intersection is required.
-- A role name that the service does not declare is an error.
-- A non-empty `servingRoles` that produces no serving nodes is an error.
+- A role name that the service does not declare is a static error, even when the endpoint is
+  disabled.
 - A serving role containing a node that the service selectors do not select is an error. A node
   cannot serve an endpoint if it does not receive the service module.
+- Every enabled endpoint must have at least one serving node. A non-empty `servingRoles` that
+  produces no serving nodes is an error; an endpoint whose service selects no nodes is an error
+  as well.
 - Duplicate roles do not duplicate serving nodes.
+- A disabled optional endpoint is not resolved, so it produces no serving nodes, targets, binds,
+  or names.
 
-A type resolver receives `servingNodes` as resolved node objects. The published resolved endpoint
-lists the corresponding node names in `servingNodes`.
+The resolved `servingNodes` is an attrset keyed by node name. Each entry holds resolved
+node-local data, including `bind` where the endpoint type has a bind:
+
+```nix
+servingNodes = {
+  cp1 = { bind = <resolved cp1 bind>; };
+  cp2 = { bind = <resolved cp2 bind>; };
+};
+```
+
+A type resolver receives the serving nodes as resolved node objects and may return `nodeData`;
+the framework merges it into `servingNodes`. The endpoint-level `bind` remains the declaration;
+service implementations read the local value from `servingNodes.<node>.bind`.
 
 `servingNodes` is the common scope for endpoint resolution:
 
 | Endpoint | Role restriction affects address targets | Role restriction affects bind |
 | --- | --- | --- |
-| `ip` with a node `address` selector | yes, one target per serving node | yes |
-| `ip` with a cluster `address` selector | no, the cluster address remains the target | yes |
-| `hostname` | no address target; the name remains cluster-scoped | yes |
-| `unix` | yes, one target per serving node | yes |
-| extension type | `servingNodes` is passed to the resolver | type-defined |
+| `ip` with a node `address` selector | yes, one target per serving node | yes, `servingNodes.<node>.bind` |
+| `ip` with a cluster `address` selector | no, the cluster address remains the target | yes, `servingNodes.<node>.bind` |
+| `hostname` | no address target; the name remains cluster-scoped | yes, `servingNodes.<node>.bind` |
+| `unix` | yes, one target per serving node | no bind; the path is the socket |
+| extension type | resolver must use `servingNodes` for node-scoped targets | type-defined; return `nodeData` if it has a bind |
 
 For a node-backed endpoint, restricting only the bind would advertise addresses on nodes that do
 not listen. Targets and binds therefore use the same serving-node set. A cluster address is the
@@ -491,7 +513,6 @@ endpoint, address, or port; the cluster user binds it later.
 ```nix
 requires.database = {
   types = [ "ip" "hostname" ];
-  cardinality = "one";
   external = true;
 };
 
@@ -508,7 +529,6 @@ Rules:
 - The maintainer sets no dependency options here. Options belong to the concrete binding
   shape defined by the endpoint type.
 - An internal binding must use one of the listed types.
-- `cardinality` is an optional constraint; without it the producer's cardinality is accepted.
 - `external = true` permits an external binding. `false` is the default.
 
 `requires` and `wants` use the same dependency schema. The only difference is that a
@@ -546,7 +566,7 @@ services.vault.endpoints.wants.metrics = null;
 - An external binding is allowed only when the requirement has `external = true`.
 - `requires` must be bound; it cannot be `null`.
 - `wants` may be bound or set to `null`.
-- External bindings have cardinality one, are never published, and never warn.
+- External bindings resolve to one external target, are never published, and never warn.
 - `wants` degrades to `null` only when it is unbound or the producer endpoint is absent; a
   bound but broken endpoint is an error.
 
@@ -642,30 +662,39 @@ bind the listener.
 ```nix
 bind = "any";                    # wildcard
 bind = "loopback";
-bind = { address = "primary"; }; # node address by name
-bind = { tags = [ "svc" ]; };    # exactly one matching node address
+bind = { address = "primary"; }; # local address by name
+bind = { tags = [ "svc" ]; };    # exactly one local address with all tags
 ```
 
-Bind is local to the serving node. It never selects a cluster address and never creates
-targets.
+`bind` is a declaration. It is resolved independently on every serving node into
+`servingNodes.<node>.bind`:
+
+```nix
+bind = "any" | "loopback" | <resolved address object>;
+```
+
+The address object is the same shape as a resolved node address. `{ address = ... }` and
+`{ tags = ... }` are alternatives; tags are a conjunction. Bind never selects a cluster address,
+never selects a node, and never creates targets. A name or tag selector must match exactly one
+local address on every serving node; a missing or ambiguous match is an error.
 
 | Endpoint | `bind` default |
 | --- | --- |
 | `ip` with a node `address` selector | the same node address |
 | `ip` with a cluster `address` selector | **required** |
-| `hostname` | `"any"`; only `"any"` or `"loopback"` |
-| `unix` | the `path`; no separate bind |
-| extension type | type-defined |
+| `hostname` | `"any"`; declaration-only; only `"any"` or `"loopback"` |
+| `unix` | no bind; the path is the socket |
+| extension type | type-defined; return `nodeData` if it has a bind |
 
 Defaulting to the endpoint's address is deliberately specific: a service listens on the
 address it advertises, not on every interface, unless it asks for `"any"`. For a cluster
 address there is no safe default, because a VIP exists only on one node; the service must
 state whether it binds a node address or a wildcard.
 
-**One bind per serving node.** An endpoint selects one address per serving node. `cardinality
-= "many"` means several serving nodes, not several bind addresses on one node. `bind = "any"`
-is a wildcard over all local addresses, not a list of selected addresses. A service that needs
-multiple listeners or multiple bound addresses declares multiple endpoints.
+**One bind per serving node.** An endpoint selects one address per serving node. Several
+serving nodes mean several per-node binds, not several bind addresses on one node.
+`bind = "any"` is a wildcard over all local addresses, not a list of selected addresses. A
+service that needs multiple listeners or multiple bound addresses declares multiple endpoints.
 
 **Local targets constrain bind.** After targets and bind resolve, a local target requires a
 local bind that covers it, per serving node:
@@ -803,7 +832,20 @@ the declaration, the serving nodes, and the resolved addresses, names, or type-s
   selection and `servingRoles`.
 - A node without the referenced address is an error naming the node and the address.
 - **An endpoint without a resolvable target is an error.** A wildcard bind is not a target.
-- `targets` is always a list; `cardinality` says whether consumers must handle one or many.
+- `targets` is always a list. The number of targets
+  follows the address selector and serving-node set.
+
+The resolved endpoint also carries the per-node serving-node map:
+
+```nix
+servingNodes = {
+  cp1 = { bind = <resolved cp1 bind>; };
+  cp2 = { bind = <resolved cp2 bind>; };
+};
+```
+
+The endpoint-level `bind` is the declaration; `servingNodes.<node>.bind` is the resolved local
+value. A service implementation on a node reads its own entry.
 
 ## Resolved view (for implementations)
 
@@ -830,13 +872,14 @@ clusterConfig.clusters.lab.network.endpoints.kubernetes.ip.api = {
   name = "api";
   description = "Kubernetes API";
   required = true;
-  cardinality = "one";
   servingRoles = [ "controlPlane" ];
-  servingNodes = [ "cp1" ];
+  servingNodes = {
+    cp1 = { bind = "any"; };
+  };
   intents.visibility = "cluster";
 
   address = { node = "primary"; };
-  bind = { mode = "any"; };
+  bind = "any";
   port = 6443;
   protocol = "tcp";
 
@@ -844,8 +887,9 @@ clusterConfig.clusters.lab.network.endpoints.kubernetes.ip.api = {
     {
       node = "cp1";
       address = {
-        provider = "keepalived";
-        input = "api";
+        provider = "interface";
+        input = "eth0";
+        interface = "eth0";
         ipv4 = { address = "10.0.0.100"; prefixLength = 24; };
         ipv6 = null;
         intents.visibility = "cluster";
@@ -876,7 +920,7 @@ clusterConfig.clusters.lab.network.endpoints.kubernetes.ip.api = {
 ```
 
 A resolved `hostname` endpoint has the same common fields, `hostname`/`aliases`/`bind`/`port`,
-a target list, and:
+a target list, a serving-node map with one `bind` entry per serving node, and:
 
 ```nix
 names = {
@@ -897,29 +941,29 @@ names = {
 };
 ```
 
-A `unix` endpoint has `path`, `targets`, and no names. An extension type has its own fields,
-`targets`, and optionally `names`.
+A `unix` endpoint has `path`, `targets`, `servingNodes` entries without `bind`, and no names.
+An extension type has its own fields, `targets`, optionally `names`, and `servingNodes` entries
+with `bind` and/or type-specific `options`.
 
-## Cardinality
+## Targets
 
-Every endpoint has a cardinality, and it is the contract consumers rely on. The type decides
-whether it is declared by the service maintainer or fixed:
+Endpoint targets are always a list.
 
-- `cardinality = "declared"`: `required`/`cardinality` are registration-only;
-- `cardinality = "one"`: no cardinality field, resolved as `"one"`.
-
-| Value | Error when |
+| Endpoint | Target count |
 | --- | --- |
-| `"one"` | zero targets or more than one |
-| `"many"` | never; the consumer decides how to use the list |
+| `ip` with a cluster `address` selector | one |
+| `ip` with a node `address` selector | one per serving node |
+| `hostname` | one |
+| `unix` | one per serving node |
+| extension type | type-defined |
 
-A requirement may optionally constrain the producer cardinality; without a constraint the
-producer's value is accepted.
+- A selector that could match multiple addresses where one is required is an error.
+- No consumer or resolver picks a first or arbitrary target.
+- A service that requires exactly one target asserts that in its implementation.
+- A binding does not constrain producer target count; a service that needs a specific target
+  shape validates the resolved target list.
 
-Validation runs once, after endpoint resolution and before names are aggregated. A violation
-names the endpoint and the targets that caused it. A `wants` binding fails on a cardinality
-violation rather than degrading to `null`, because the endpoint exists and is broken. See
-[D11](Decisions.md#d11-cardinality-is-required-and-selection-never-falls-back).
+See [D11](Decisions.md#d11-endpoint-targets-are-lists-and-selection-never-falls-back).
 
 ## Visibility
 
@@ -956,12 +1000,16 @@ at that point. Names are aggregated after endpoints; name providers filter names
 
 - Endpoint resolvers may read declared service options, resolved roles and selectors,
   addresses, the initial node configuration, and the pre-resolution `clusterConfig`.
-- The framework computes `servingNodes` from service selection and `servingRoles` before calling
-  the type resolver; resolvers receive it explicitly.
+- The framework computes the serving-node set from service selection and `servingRoles` before
+  calling the type resolver; resolvers receive the resolved node objects explicitly.
+- The framework merges resolver `nodeData` into the resolved `servingNodes` attrset. Supplied
+  keys must belong to the serving-node set; a type with a bind must supply one entry per serving
+  node. Any target with a `node` field must name a serving node.
 - `hostname` endpoints resolve from the literal name and do not read addresses.
 - `unix` endpoints resolve per serving node.
 - An extension resolver receives `endpoint`, `servingNodes`, `service`, `cluster`, and
   `clusterConfig`.
+- A disabled optional endpoint is skipped entirely: no role resolution, targets, binds, or names.
 - Endpoints may not depend on the final node configuration, because the modules that produce
   it consume the endpoints. The endpoint is authoritative for its port.
 - Every exposed endpoint is resolved before dependencies are bound, so `requires` and `wants`
@@ -980,6 +1028,9 @@ Runtime caveats:
 - An endpoint without a resolvable target is an evaluation error.
 - A managed name without a [name provider](NameProviders.md) is inert and produces a warning.
 - A `hostname` endpoint is aggregated as unmanaged names and does not produce that warning.
+- `servingRoles` does not influence address providers. A cluster address such as a keepalived VIP
+  is realized independently per [D18](Decisions.md#d18-keepalived-is-service-independent);
+  roles constrain the service listener set, not VRRP membership.
 - Reachability, health, and failover are runtime properties that configuration cannot assert.
 
 ## Worked example: a service and its dependency
@@ -989,7 +1040,6 @@ Runtime caveats:
 config.extensions.clusterServices.postgresql.endpoints = {
   exposes.ip.db = {
     required = true;
-    cardinality = "one";
     intents.visibility = "cluster";
     protocol = "tcp";
     port = 5432;

@@ -94,14 +94,14 @@ Service endpoints can also use roles to restrict which selected nodes serve the 
 # service definition
 exposes.ip.api = {
   required = true;
-  cardinality = "one";
   servingRoles = [ "primary" ];
 };
 ```
 
 The service maintainer chooses `servingRoles`; cluster users populate the role filters above.
-Nodes outside the service `selectors` cannot serve an endpoint. Endpoints without
-`servingRoles` serve every selected node. See
+Every node in a serving role must be selected by the service's `selectors`; otherwise endpoint
+resolution is an error. Nodes outside the service selectors cannot serve an endpoint. Endpoints
+without `servingRoles` serve every selected node. See
 [Service Endpoints](ServiceEndpoints.md#serving-nodes-and-role-affinity).
 
 ### ExtraConfig
