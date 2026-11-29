@@ -103,9 +103,10 @@ Resolved entries are **flat**: the fields are inserted directly into
 | `addresses` | framework aggregate | no | yes |
 
 `managed` is common framework metadata, not a `dns`-specific option. `visibility` is derived
-from the **effective** endpoint visibility: endpoints may inherit the minimum target address
-visibility, while endpoints without address targets fall back to `"cluster"`. It can be
-overridden through endpoint `intents.visibility`. `endpoints` and `addresses` are aggregate
+from the **effective** endpoint visibility, which the endpoint type owns: an explicit
+`intents.visibility` wins; otherwise `ip` uses the minimum target address visibility,
+`hostname` falls back to `"cluster"`, and `unix` falls back to `"node"`. Extension types
+supply their own fallback, defaulting to `"cluster"`. `endpoints` and `addresses` are aggregate
 metadata; `addresses` contains target addresses, never per-node bind values.
 
 `network.names.<nameType>` are generated only for registered
@@ -160,8 +161,8 @@ network.names.dns."k8s-api.lab.example.com" = {
 - `canonical` is `true` for a canonical name and `false` for an alias or standalone alias.
 - `aliasOf` points at the canonical FQDN for aliases.
 - Canonical entries keep `aliases` as a navigation aid.
-- Name providers process the flat list and ignore the `aliases` field. Each alias is realized
-  once from its own entry.
+- Name providers process the managed flat list and ignore the `aliases` field. Each alias is
+  realized once from its own entry.
 - `endpoints` contains full resolved endpoint objects.
 - `addresses` contains the endpoints’ **target addresses**. Unmanaged `hostname` names have `addresses = [ ]`.
 - `visibility` is the **minimum** across contributing endpoints.
@@ -174,9 +175,10 @@ The minimum uses the order:
 loopback < node < cluster < site < public
 ```
 
-`cluster` is the fallback for endpoint visibility when the endpoint has no target address.
-An `ip` endpoint that does not set `intents.visibility` inherits the minimum visibility of its
-target addresses.
+Endpoint effective visibility is owned by the endpoint type. An explicit
+`intents.visibility` wins; otherwise `ip` inherits the minimum visibility of its target
+addresses, `hostname` falls back to `"cluster"`, and `unix` falls back to `"node"`. Extension
+types default to `"cluster"` unless they provide their own fallback.
 
 ## Registering a name provider
 
@@ -199,7 +201,7 @@ config.extensions.clusterServices.hosts = {
     entry,
     settings,
     clusterConfig,
-  }: entry.managed && entry.addresses != [ ];
+  }: entry.addresses != [ ];
 };
 ```
 
@@ -269,8 +271,10 @@ Rules:
 
 - `names.provide.<type>` receives the full, flat aggregate entry for that type, including
   `managed`, `visibility`, `endpoints`, and `addresses`.
+- Filters are invoked only for managed entries, so `managed` is always `true` in the entry they
+  receive; unmanaged entries are excluded before filtering and never appear in
+  `network.nameProviders`.
 - The filter must return a boolean.
-- The framework enforces `managed = true`; a provider must not claim unmanaged names.
 - A provider must not mutate `clusterConfig`.
 - A provider must not read its own `network.nameProviders.<self>` output.
 - Provider output must be deterministic and idempotent.
@@ -301,7 +305,7 @@ config.extensions.clusterServices.hosts = {
     entry,
     settings,
     clusterConfig,
-  }: entry.managed && entry.addresses != [ ];
+  }: entry.addresses != [ ];
 };
 ```
 
@@ -323,7 +327,7 @@ The hosts module reads:
 Contract:
 
 1. Write only managed names that have at least one address.
-2. Ignore unmanaged `hostname` entries: they have no address to write.
+2. Unmanaged `hostname` entries are excluded before filtering; they have no address to write.
 3. Write one entry per FQDN. Do not expand the canonical `aliases` field.
 4. Include IPv4 and IPv6 entries.
 5. Merge with existing `networking.extraHosts`; never modify `localhost`.
@@ -334,19 +338,22 @@ Contract:
 
 ## Evaluation
 
-The name pipeline is a DAG:
+The layers below are dependency relationships, not a fixed execution schedule. Nix laziness
+decides when they are forced; `eval.clusterConfig` resolves addresses from the current stage.
 
-1. address resolution,
-2. service selection,
-3. endpoint resolution,
-4. name aggregation,
-5. `names.provide` filtering,
-6. `network.nameProviders` view,
-7. final node evaluation.
+| Layer | Depends on | Produces |
+| --- | --- | --- |
+| service selection | initial evaluation | selected services on nodes |
+| address resolution | current configuration stage | resolved address view |
+| endpoint resolution | selected services and address view | resolved endpoints |
+| name aggregation | resolved endpoints | `network.names` |
+| name filtering | managed aggregate entries | provider-specific filtered names |
+| provider view | filtered names | `network.nameProviders` |
+| final node evaluation | all of the above | final node configuration |
 
 Nix lazy evaluation should be enough; no fixpoint is required. The key restriction is that a
 name-provider filter must not read its own provider output. A filter may read the complete
-pre-resolution `clusterConfig` for complex policy.
+`clusterConfig` at the stage where it runs for complex policy.
 
 ## Unmanaged names
 
@@ -366,6 +373,7 @@ network.names.dns."db.example.com" = {
 ```
 
 - It is never realized by a name provider.
+- It is excluded from `names.provide` filtering and from `network.nameProviders`.
 - It never produces an unrealized-name warning.
 - It has no addresses, so a hosts provider cannot write an entry for it.
 - A managed and unmanaged endpoint claiming the same FQDN is a conflict.
@@ -394,8 +402,8 @@ name = {
 - They have no provider-specific overrides.
 - They cannot collide with another name.
 - Every alias is a complete entry in `network.names.dns`.
-- Name providers process alias entries directly; they do not expand the canonical `aliases`
-  field.
+- Name providers process managed alias entries directly; they do not expand the canonical
+  `aliases` field.
 - If the canonical name is disabled, alias entries have `canonical = false` and
   `aliasOf = null`.
 
@@ -405,8 +413,8 @@ realize them.
 ## Names for non-IP endpoints
 
 Names are an endpoint-type capability, not an `ip` feature. An endpoint resolver returns a
-`names` attrset keyed by name type. Built-in `ip` and `hostname` return `dns`; a future endpoint
-type can return another name type or no names at all.
+`names` attrset keyed by name type. Built-in `ip` and `hostname` return `dns`; built-in `unix`
+returns no names. A future endpoint type can return another name type or no names at all.
 
 Name providers select the name types they handle through `names.provide.<type>`, so future
 types do not affect DNS providers unless they opt in.

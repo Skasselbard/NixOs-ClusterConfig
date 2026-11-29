@@ -46,6 +46,11 @@ Alias providers inherit the target type. Detailed sections follow.
 other provider uses an input. Node scope includes both machines and VMs. See
 [Writing an address provider](#writing-an-address-provider) for the contract.
 
+Every provider in the table is an ordinary registration under
+`extensions.addressProviders`. The built-ins have no privileged registry and no reserved
+provider names of their own: a deployment can leave a built-in module out and load a different
+provider with the same name. Registering the same provider name twice is an error.
+
 ## `interface`
 
 Configures addresses on an interface that already exists. Hardware interfaces do not need a
@@ -203,8 +208,9 @@ machines.node1.network.reference.primary.addresses.public = {
   [`nodeAddress`](#nodeaddress) for that.
 - `reference` is a normal provider definition with `concrete = false`. Its resolver uses the
   framework-provided `resolveAddress` helper to resolve the target’s concrete provider.
-- **Resolved:** the target’s type and family payloads, with `provider = "reference"` and
-  `input = "<target>"`, plus the alias’s own tags and intents.
+- **Resolved:** the target’s type and address payload, with `provider = "reference"` and
+  `input = "<target>"`, plus the alias’s own `tags` and `intents`. The target’s `provider`,
+  `input`, `tags`, and `intents` are not copied.
 - **One level only:** `resolveAddress` accepts only concrete providers (`interface`, `bridge`,
   `inference`, `known`, `keepalived`). A target that is another `reference` or a
   `nodeAddress` is an error. A missing target is an error listing the available names.
@@ -282,7 +288,9 @@ clusters.lab.network.nodeAddress.cp1.addresses.api = {
 - **Input:** node name. The input is a machine or VM name; names are unique across both.
 - **Address option:** `address`, the name of the concrete address on that node.
 - **Resolved:** `provider = "nodeAddress"`, `input = "<node>"`, with the target’s type and
-  family payloads copied. `nodeAddress` is a normal provider definition; its resolver uses `resolveAddress` against the source node.
+  address payload copied. The target’s `provider`, `input`, `tags`, and `intents` are not
+  copied. `nodeAddress` is a normal provider definition; its resolver uses `resolveAddress`
+  against the source node.
 - **Fields:** the cluster address has its own `tags` and `intents`. Visibility defaults to
   `"cluster"` like every address leaf; it does not inherit the target’s visibility.
 - **Validation:** the node must exist and must define the named **concrete** address after node
@@ -373,7 +381,9 @@ the complete `network.<provider>` root containing all inputs, options, and `addr
 `input` is the current input key, or `null` for an inputless provider. For an inputless
 provider such as `known`, there is no input level: addresses are declared at
 `network.<provider>.addresses.<name>`, `providerConfig` is that provider root, and `input` is
-`null`. Omitting `inputOptions` never means inputless.
+`null`. Omitting `inputOptions` never means inputless. An inputless scope has exactly one
+invocation with `input = null`; a scope with no branch is not invoked at all; an inputful scope
+is invoked once per declared input.
 
 The framework processes the inputs of each declared scope. `node.modules` and `node.resolve`
 run for each node input; `cluster.resolve` runs for each cluster input. A provider that needs
@@ -403,12 +413,28 @@ selectors, or endpoints.
 attrset keyed by address name. The framework adds `provider`, `input`, `tags`, and `intents`
 from the declaration, stores the entry under the provider’s type, and validates namespace
 uniqueness per node or cluster. Providers never write into `clusterConfig` directly. The
-resolved object has `provider`, `input`, `ipv4`, `ipv6`, `tags`, and `intents`; it has no
-`interface` field. `input` is the provider input for concrete providers, the target name for
-`reference`, the source node for `nodeAddress`, and `null` for `known`.
+resolved object has two layers:
 
-**Reserved names:** `addresses`, `endpoints`, `names`, and `nameProviders` are framework
-namespaces under `network` and cannot be used as address-provider names.
+- framework metadata: `provider`, `input`, `tags`, and `intents`;
+- address payload: type-defined resolved fields, currently `ipv4` and `ipv6`.
+
+`type` and `name` are path coordinates, not object fields. A concrete provider supplies the
+payload; the framework supplies metadata from the declaration. `ipv4` and `ipv6` are declared
+through provider options, but in the resolved view they are the `ip` address payload. Provider
+options such as `inference.family`, `cidr`, and `index` are not resolved payload and are never
+copied by an alias.
+
+An alias inherits the target’s `type` and copies only the target’s payload. It never copies
+the target’s `provider`, `input`, `tags`, or `intents`; those come from the alias declaration.
+Payload schemas are closed: a provider must only emit fields defined by the address type.
+
+`input` is the provider input for concrete providers, the target name for `reference`, the
+source node for `nodeAddress`, and `null` for `known`. The object has no `interface` field.
+
+**Framework namespace collisions:** `addresses`, `endpoints`, `names`, and `nameProviders` are
+framework-owned paths under `network`. A provider with one of those names would collide with a
+framework namespace and is rejected. This is a path collision, not a reserved built-in provider
+name.
 
 **Rules:**
 
@@ -421,6 +447,8 @@ namespaces under `network` and cannot be used as address-provider names.
 - Every error names the declaration location, the input, and the candidates that caused it.
 - Aliases use `resolveAddress` and may target only concrete providers. Chains and cycle
   detection are not part of the model.
+- Alias providers copy the target’s type and payload only; `provider`, `input`, `tags`, and
+  `intents` come from the alias declaration.
 
 Documentation checklist for every provider: scopes, input or inputless, options, what it
 writes, resolved output, validation, failure modes, one example, and interactions with other

@@ -175,7 +175,30 @@ They receive generic index metadata until migrated. Nested package namespaces
 such as `certificates.generate` are supported. See
 [Package Tooling](Tooling.md) for the complete metadata and CLI contract.
 
-### 3. Service Definitions (`extensions.clusterServices`)
+### 3. Address Providers (`extensions.addressProviders`)
+
+Register a new address provider. Built-in providers use the same mechanism; they are not a
+privileged registry. The provider name is both the key under
+`extensions.addressProviders` and the declaration path `network.<provider>`. Registering the
+same provider name twice is an error. If a deployment omits a built-in module, another provider
+with the same name can replace it.
+
+A provider declares its address-backed endpoint `type`, node and/or cluster scopes, options,
+node modules, and resolvers. Provider names must not collide with the framework namespaces
+`network.addresses`, `network.endpoints`, `network.names`, or `network.nameProviders`. See
+[Address Providers](AddressProviders.md#writing-an-address-provider).
+
+```nix
+{
+  config.extensions.addressProviders.myProvider = {
+    type = "ip";
+    node = { ... };
+    cluster = { ... };
+  };
+}
+```
+
+### 4. Service Definitions (`extensions.clusterServices`)
 
 Register new cluster services. See [Cluster Services](ClusterServices.md) for a detailed guide.
 Service definitions may also register endpoint catalogues under
@@ -196,7 +219,7 @@ A service becomes a name provider by setting
 }
 ```
 
-### 4. Endpoint Types (`extensions.endpointTypes`)
+### 5. Endpoint Types (`extensions.endpointTypes`)
 
 Register a new endpoint type. Built-in `ip`, `hostname`, and `unix` use the same mechanism.
 An endpoint type defines an `expose` schema, a `dependency` schema, and a resolver. See
@@ -211,7 +234,12 @@ An endpoint type defines an `expose` schema, a `dependency` schema, and a resolv
         declaration = { ... };
         shared = { ... };
       };
-      resolve = { endpoint, servingNodes, service, cluster, clusterConfig }: { ... };
+      resolve = { endpoint, servingNodes, service, cluster, clusterConfig }: {
+        visibility = "..."; # optional effective-visibility fallback
+        targets = [ ... ];
+        names = { ... };
+        nodeData = { ... };
+      };
     };
     dependency = {
       options = { ... };
@@ -223,9 +251,11 @@ An endpoint type defines an `expose` schema, a `dependency` schema, and a resolv
 
 Resolvers receive `servingNodes` as an attrset keyed by node name and must generate
 node-scoped targets from it. `nodeData.<nodeName>` is arbitrary, type-defined per-node data;
-the framework validates only its keys and creates empty entries for omitted nodes.
+the framework validates only its keys and creates empty entries for omitted nodes. A resolver
+may return an optional `visibility` fallback; an explicit endpoint `intents.visibility` wins,
+and the framework uses `"cluster"` when neither is set.
 
-### 5. Name Types (`extensions.nameTypes`)
+### 6. Name Types (`extensions.nameTypes`)
 
 Register a name type. Built-in `dns` defines the flat type-specific fields of a DNS name entry. A
 name type defines only its type-specific resolved entry schema; entries are flat in
@@ -250,7 +280,7 @@ name type defines only its type-specific resolved entry schema; entries are flat
 }
 ```
 
-### 6. Transformations (`extensions.transformations`)
+### 7. Transformations (`extensions.transformations`)
 
 Add custom transformation functions that run at specific stages of the evaluation pipeline. Each transformation is a function `clusterConfig -> clusterConfig` rewriting the cluster config. For scenarios where the previous extension points are insufficient.
 
@@ -292,7 +322,7 @@ Many extension closures (packages, late config) receive a `{ clusterConfig }` ar
 - `clusterConfig.clusters.<name>.network.addresses.<type>.<name>` — resolved node and cluster addresses
 - `clusterConfig.clusters.<name>.network.endpoints.<service>.<type>.<name>` — resolved endpoint catalogue
 - `clusterConfig.clusters.<name>.network.names.<nameType>.<fqdn>` — resolved name aggregate
-- `clusterConfig.clusters.<name>.network.nameProviders.<service>` — read-only name-provider view with filtered names
+- `clusterConfig.clusters.<name>.network.nameProviders.<service>` — read-only name-provider view with filtered managed names
 - `clusterConfig.clusters.this` — points to the current cluster (in node/service contexts)
 - `clusterConfig.clusters.this.machines.this` — points to the current machine (in machine contexts)
 - `clusterConfig.clusters.this.vms.this` — points to the current VM (in VM contexts)

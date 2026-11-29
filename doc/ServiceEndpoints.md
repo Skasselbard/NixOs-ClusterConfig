@@ -51,7 +51,6 @@ Endpoints are **type-first**:
 exposes.ip.api = {
   required = true;
   servingRoles = [ "controlPlane" ];
-  intents.visibility = "cluster";
 
   protocol = "tcp";
   scheme = "https";
@@ -133,6 +132,7 @@ config.extensions.endpointTypes.ip = {
     }: {
       targets = [ ... ];
       names = { ... }; # optional; omit or use { } for no names
+      visibility = "..."; # optional; type fallback when endpoint.intents.visibility is null
 
       # Optional, type-defined per-node data. Shape:
       #
@@ -154,6 +154,7 @@ config.extensions.endpointTypes.ip = {
     # Shape of requires.<name>.<type>.external
     external = {
       options = {
+        # Exactly one of name or address is set; port is required.
         name = mkOption { type = nullOr str; default = null; };
         address = mkOption { type = nullOr str; default = null; };
         port = mkOption { type = port; };
@@ -178,7 +179,7 @@ Framework-owned fields are added around the type options:
 | `required` | required, no default | no | whether the service can run without this endpoint |
 | `description` | default `""` | no | documentation for users and tooling |
 | `servingRoles` | default `[ ]` | no | service roles allowed to serve the endpoint; empty means all selected nodes |
-| `intents.visibility` | default `null`; inherits target visibility or falls back to `"cluster"` | yes, override | intended audience |
+| `intents.visibility` | default `null`; explicit value wins, otherwise the endpoint type supplies the fallback | yes, override | intended audience |
 
 ### Resolver inputs
 
@@ -197,6 +198,19 @@ The `addressSelector` and `bindSelector` types used by `ip` are the selectors de
 under [Address and bind selectors](#address-and-bind-selectors); no separate selector
 vocabulary is introduced here.
 
+The endpoint type owns the effective-visibility fallback. An explicit `intents.visibility` on
+the endpoint declaration wins. Otherwise the resolver's optional `visibility` is used; if the
+resolver omits it, the framework falls back to `"cluster"`. The built-in types are:
+
+| Type | Fallback visibility |
+| --- | --- |
+| `ip` | minimum visibility of resolved target addresses |
+| `hostname` | `"cluster"` |
+| `unix` | `"node"` |
+| extension type | resolver-defined; `"cluster"` if omitted |
+
+The resolved endpoint exposes the effective value as `intents.visibility`.
+
 ## `ip` endpoints
 
 `ip` is the normal network-service endpoint. Its `address` and `bind` are cluster declarations;
@@ -208,7 +222,6 @@ the service maintainer supplies the port, name, and protocol defaults.
 exposes.ip.api = {
   required = true;
   servingRoles = [ "controlPlane" ];
-  intents.visibility = "cluster";
 
   name = {
     canonical = true;
@@ -248,7 +261,7 @@ services.kubernetes.endpoints.exposes.ip.api = {
 | `port` | default | override |
 | `required` | yes | no |
 | `description` | yes | no |
-| `intents.visibility` | default `null`; inherits target address visibility | override |
+| `intents.visibility` | default `null`; explicit override; otherwise inherits the minimum target address visibility | override |
 
 ## `hostname` endpoints
 
@@ -259,8 +272,6 @@ DHCP/DDNS-fed DNS server, or another system).
 ```nix
 exposes.hostname.db = {
   required = true;
-  intents.visibility = "cluster";
-
   hostname = "db.example.com";
   aliases = [ "db-read.example.com" ];
   protocol = "tcp";
@@ -283,6 +294,8 @@ services.database.endpoints.exposes.hostname.db = {
 - The name remains cluster-scoped even when only a subset of nodes serves the listener.
 - The endpoint publishes unmanaged `dns` names. Name providers do not realize or warn about
   them.
+- Its names use the endpoint's effective visibility; the `hostname` type fallback is
+  `"cluster"`.
 
 | `hostname` field | Registration | Cluster declaration |
 | --- | --- | --- |
@@ -294,7 +307,7 @@ services.database.endpoints.exposes.hostname.db = {
 | `required` | yes | no |
 | `description` | yes | no |
 | `servingRoles` | default `[ ]`; role names | no |
-| `intents.visibility` | default `null`; no address target, so falls back to `"cluster"` | override |
+| `intents.visibility` | default `null`; type fallback `"cluster"` | override |
 
 ## `unix` endpoints
 
@@ -303,15 +316,18 @@ services.database.endpoints.exposes.hostname.db = {
 ```nix
 exposes.unix.socket = {
   required = false;
-  intents.visibility = "node";
-
   path = "/run/example/admin.sock";
 };
 ```
 
-The target is `{ node; path; }`. There is no separate address, name, port, protocol, or bind:
-the path is the socket. `unix` produces no names. The socket is created on each serving node;
-`servingRoles` may restrict that set.
+- `path` is a required shared setting.
+- `address`, `name`, `bind`, `port`, and `protocol` are forbidden.
+- The target is `{ node; path; }`.
+- There is no bind: the path is the socket.
+- The endpoint type fallback visibility is `"node"`; an explicit `intents.visibility` overrides
+  it.
+- `unix` produces no names. The socket is created on each serving node; `servingRoles` may
+  restrict that set.
 
 ## Adding an endpoint type
 
@@ -378,7 +394,6 @@ Endpoints are declared as part of a service definition:
 config.extensions.clusterServices.vault.endpoints = {
   exposes.ip.api = {
     required = true;
-    intents.visibility = "cluster";
     protocol = "tcp";
     port = 8200;
   };
@@ -603,8 +618,15 @@ services.vault.endpoints.wants.metrics = null;
 - `wants` degrades to `null` only when it is unbound or the producer endpoint is absent; a
   bound but broken endpoint is an error.
 
-For `ip`, an external target supplies either a literal `name` or a literal `address`, plus a
-`port`. The exact shape belongs to the endpoint type, not to the framework binding wrapper.
+For `ip`, an external target supplies **exactly one** of a literal `name` or a literal
+`address`, plus a required `port`. The exact shape belongs to the endpoint type, not to the
+framework binding wrapper.
+
+- `name` is a literal hostname and resolves to `{ hostname = "<name>"; port = <port>; }`.
+- `address` is a literal IP address string and resolves to
+  `{ address = "<address>"; port = <port>; }`.
+- Setting both or neither is an evaluation error.
+- An external target is not resolved against `network.addresses` or `network.endpoints`.
 
 ## Consuming dependencies (service implementations)
 
@@ -784,11 +806,13 @@ The full name schema has three layers:
 
 - `managed` is a common framework field, not a `dns`-specific option. `ip` names are managed;
   `hostname` names are unmanaged.
-- `visibility` is derived as the minimum endpoint visibility. Users override it through the
-  endpoint’s `intents.visibility`, not through a separate name option.
+- `visibility` is derived as the minimum **effective** endpoint visibility. Users override it
+  through the endpoint’s `intents.visibility`, not through a separate name option.
 - `endpoints` contains full resolved endpoint objects.
 - `addresses` contains the endpoints’ **target addresses**, never their per-node bind values.
-- Name providers receive the complete aggregate entry, including these framework fields.
+- Name providers receive the complete **managed** aggregate entry, including these framework
+  fields.
+- Unmanaged entries remain in `network.names` but are excluded before name-provider filtering.
 
 `network.names.<nameType>` and `names.provide.<nameType>` are generated only for registered
 name types. Unknown name types fail during evaluation. Future name types can define different
@@ -860,8 +884,8 @@ entries.
 - `canonical` is `true` for a canonical name and `false` for an alias or standalone alias.
 - `aliasOf` points at the canonical FQDN for aliases.
 - Canonical entries keep `aliases` as a navigation aid.
-- Name providers process the flat list and ignore the `aliases` field, so an alias is realized
-  once from its own entry.
+- Name providers process the managed flat list and ignore the `aliases` field, so an alias is
+  realized once from its own entry.
 - `visibility` is the **minimum** across contributing endpoints.
 - `endpoints` contains full resolved endpoint objects.
 - `addresses` contains the endpoints’ **target addresses**, never `servingNodes.<node>.bind`
@@ -999,7 +1023,8 @@ names = {
 };
 ```
 
-A `unix` endpoint has `path`, `targets`, empty `servingNodes` entries, and no names.
+A `unix` endpoint has `path`, `targets`, empty `servingNodes` entries, effective visibility
+defaulting to `"node"`, and no names.
 An extension type has its own fields, `targets`, optional `names`, and arbitrary type-defined
 `servingNodes` entries.
 
@@ -1036,11 +1061,12 @@ The ordering is:
 loopback < node < cluster < site < public
 ```
 
-`cluster` is the default for every address. Endpoint `intents.visibility` defaults to `null`:
-an `ip` endpoint inherits the **minimum** visibility of its resolved target addresses; an
-endpoint without an address target falls back to `"cluster"`. The endpoint declaration may
-override the registration value, and an explicit endpoint visibility may exceed the target
-visibility.
+`cluster` is the default for every address. Endpoint effective visibility is owned by the
+endpoint type: an explicit `intents.visibility` wins; otherwise the resolver's optional
+`visibility` fallback applies; if the resolver omits it, the framework uses `"cluster"`.
+Built-in fallbacks are `ip` = minimum target address visibility, `hostname` = `"cluster"`, and
+`unix` = `"node"`. The endpoint declaration may override the registration value, and an
+explicit endpoint visibility may exceed the target visibility.
 
 It is a structured semantic input, not proof of reachability. It drives bind validation,
 name-provider eligibility, and future consumers such as DNS zone selection. It does not create
@@ -1106,7 +1132,6 @@ Runtime caveats:
 config.extensions.clusterServices.postgresql.endpoints = {
   exposes.ip.db = {
     required = true;
-    intents.visibility = "cluster";
     protocol = "tcp";
     port = 5432;
   };

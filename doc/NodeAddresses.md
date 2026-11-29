@@ -135,7 +135,7 @@ built.
 | `intents.visibility` | framework | `"cluster"` | structured semantics; see below |
 | provider options | provider | provider-defined | everything else |
 
-`ipv4` and `ipv6` are **provider options**, not part of the framework contract:
+`ipv4` and `ipv6` are **provider options** in the declaration, not framework fields:
 
 | Provider | Address options |
 | --- | --- |
@@ -144,6 +144,11 @@ built.
 | `inference` | `family`, `cidr`, `index` |
 | `reference` | none |
 | `nodeAddress` | `address`, the name of the node address to copy |
+
+In the resolved view, `ipv4` and `ipv6` are the **address payload**, not provider metadata.
+Declaration-only options such as `inference.family`, `cidr`, and `index` are never part of the
+resolved object. Payload schemas are closed: a provider must only emit fields defined by the
+address type.
 
 A family payload is always an object, and the prefix length is a separate field:
 
@@ -225,9 +230,11 @@ Two providers read other addresses instead of producing one from configuration:
   cluster scope. It adds no load balancing or failover.
 
 References are **one level only**: the target must be an address produced by a concrete
-provider (`interface`, `bridge`, `inference`, `known`, `keepalived`). A reference copies the
-target's resolved family values and adds its own tags and intents; it does not re-resolve or
-create a different address. `reference` and `nodeAddress` are ordinary alias providers; they use the framework-provided `resolveAddress` helper, which accepts only
+provider (`interface`, `bridge`, `inference`, `known`, `keepalived`). A reference inherits the
+target's type and copies the target's **address payload**; it adds its own `provider`, `input`,
+`tags`, and `intents`. It does not copy the target's framework metadata and does not
+re-resolve or create a different address. `reference` and `nodeAddress` are ordinary alias
+providers; they use the framework-provided `resolveAddress` helper, which accepts only
 concrete providers. Chains are not part of the model, so a cycle cannot form and no cycle
 detection is required. This keeps alias-of-alias indirection out of the configuration; if two
 names are needed, both reference the concrete address.
@@ -272,10 +279,11 @@ them and to record what an address is for. `intents.visibility` is that structur
 | `public` | arbitrary external clients |
 
 The ordering is `loopback < node < cluster < site < public`. Every address leaf defaults to
-`"cluster"`, including `reference` and `nodeAddress`. An `ip` endpoint that does not set
-`intents.visibility` inherits the **minimum** visibility of its resolved target addresses;
-endpoints without address targets fall back to `"cluster"`. Name aggregates use the minimum
-across contributing endpoints.
+`"cluster"`, including `reference` and `nodeAddress`. Endpoint effective visibility is owned by
+the endpoint type: an explicit `intents.visibility` wins; otherwise `ip` inherits the
+**minimum** visibility of its resolved target addresses, `hostname` falls back to `"cluster"`,
+and `unix` falls back to `"node"`. Extension types supply their own fallback, defaulting to
+`"cluster"`. Name aggregates use the minimum across contributing endpoints.
 
 Consumers use it for selection and validation. Endpoint bind validation is the current narrow
 exception: a target with `loopback` or `node` visibility constrains the bind, as described in
@@ -320,9 +328,10 @@ clusterConfig.clusters.lab.machines.node1.network.addresses.ip.podman = {
   inputless provider such as `known`.
 - `input` is the provider input: a device, bridge, VRRP
   instance, target address name, or node name.
-- `ipv4` and `ipv6` are family payloads; at least one is non-null.
-- `provider`, `input`, `tags`, and `intents` are added by the framework. The provider supplies
-  the family payloads.
+- `ipv4` and `ipv6` are the address payload; at least one is non-null. Their schema is defined
+  by the address type, not by the provider.
+- `provider`, `input`, `tags`, and `intents` are framework metadata assembled from the
+  declaration. The provider supplies the payload.
 - `type` and `name` are not repeated: they are the path.
 
 The object is deliberately provider-independent. A service selects an address by name and
