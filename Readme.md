@@ -41,7 +41,7 @@ Larger deployments are still possible but massive scaling is not considered in t
 | [Contexts](doc/Contexts.md) | Build, Machine, and Scripting contexts explained |
 | [Cluster Services](doc/ClusterServices.md) | How to use and write cluster services |
 | [Service Endpoints](doc/ServiceEndpoints.md) | Type-first endpoints, endpoint type extensions, requirements and bindings, names, serving roles, and visibility |
-| [Node Addresses](doc/NodeAddresses.md) | Node and cluster addresses: declaration, one-pass resolution, families, and local names |
+| [Node Addresses](doc/NodeAddresses.md) | Node and cluster addresses: declaration, stage-based resolution, families, and local names |
 | [Address Providers](doc/AddressProviders.md) | Built-in address providers and how to write one |
 | [Name Providers](doc/NameProviders.md) | Typed names, aliases, and services that provide names |
 | [Cluster Networks](doc/ClusterNetworks.md) | Deferred: overlays, VLANs, and generated addresses |

@@ -170,7 +170,7 @@ This document records design decisions that are not obvious from the code, in pa
 
 ## D10: Addresses are declared provider-first and named per node or cluster
 
-**Decision:** addresses are declared as `network.<provider>.<input>.addresses.<name>`, or as `network.<provider>.addresses.<name>` when the provider is inputless. Provider options live at the input level or at the address leaf, while `tags` and `intents` are framework-owned. Resolved addresses are grouped by kind under `network.addresses.<kind>.<name>` without repeating the kind or the name. A node address name is unique within its node; a cluster address name is unique within its cluster. The same name may exist on other nodes, and node and cluster names are independent. `primary` is a naming convention, not an inferred default.
+**Decision:** addresses are declared as `network.<provider>.<input>.addresses.<name>`, or as `network.<provider>.addresses.<name>` when the provider is inputless. Provider options live at the input level or at the address leaf, while `tags` and `intents` are framework-owned. Resolved addresses are grouped by type under `network.addresses.<type>.<name>` without repeating the type or the name. `type` is the address-backed endpoint type; `ip` is the only current value. A node address name is unique within its node; a cluster address name is unique within its cluster. The same name may exist on other nodes, and node and cluster names are independent. `primary` is a naming convention, not an inferred default.
 
 **Context:** an address-first shape required addresses to reference interfaces; a flat shape could not express device configuration shared by several addresses. Virtual providers such as `inference` and `reference` have no natural interface.
 
@@ -184,11 +184,12 @@ This document records design decisions that are not obvious from the code, in pa
 
 **Consequences:**
 
-- Name collisions within one node, or within one cluster, across providers or kinds are evaluation errors. The same name on another node is allowed and expected.
-- Declarations omit the kind because the provider determines it.
+- Name collisions within one node, or within one cluster, across providers or types are evaluation errors. The same name on another node is allowed and expected.
+- Declarations omit the type because the provider determines it.
 - `ipv4` and `ipv6` are provider options, not framework fields: `reference` takes no literal address.
-- The resolved object carries `provider`, `input`, `interface`, the family payloads, `tags`, and `intents`; kind and name come from the path.
+- The resolved object carries `provider`, `input`, the family payloads, `tags`, and `intents`; type and name come from the path. It has no `interface` field.
 - An inputless provider (`inputOptions = null`) has no input level; its addresses are flat and its resolved `input` is `null`.
+- `addresses`, `endpoints`, `names`, and `nameProviders` are reserved provider names because they are framework namespaces under `network`.
 - Services never fall back to `primary` implicitly.
 
 ## D11: Endpoint targets are lists and selection never falls back
@@ -250,26 +251,28 @@ This document records design decisions that are not obvious from the code, in pa
 - Providers contribute only where declarations exist.
 - Provider-specific enablement remains possible without a framework flag.
 
-## D14: Addresses resolve in one phase after the initial evaluation
+## D14: Addresses resolve from the current stage
 
-**Decision:** provider node configuration is contributed during cluster transformations, before the first node evaluation. All address resolution happens in one phase after the initial evaluation during the beginning of the resolution and assembly of the `clusterConfig`. There is no user-visible sub-phase order; a lazy, one-pass implementation is valid. Address providers never read service selection.
+**Decision:** address providers are evaluated by `eval.clusterConfig` from the configuration of the **current stage**. Provider node configuration is still contributed during cluster transformations, before the first node evaluation. The first address view after initial evaluation is what endpoints and service modules consume; later `eval.clusterConfig` calls may observe addresses added by later stages. This stage drift is intentional configuration build-up, not a second address model. Address providers never read service roles, selectors, endpoints, `network.endpoints`, `network.names`, or `network.addresses`.
 
-**Context:** a selection-stage hook and a role-driven keepalived configuration were considered.
+**Context:** a separate address phase, an initial-config snapshot, and a role-driven keepalived configuration were considered.
 
 **Reasoning:**
 
-- `inference` needs the initial configuration, so resolution cannot be earlier.
-- selectors, and `inference` need provider-configured interfaces, so node configuration must be earlier than resolution.
-- Services consume addresses and must not influence them. A selection dependency would reverse the relationship and make providers service-specific.
-- One phase avoids two classes of address and the debugging surprises that come with late removal.
-- References copy their target's resolved value; they never chain. `nodeAddress` copies one node address. No ordered sub-pass is required.
+- `inference` reads the node configuration available at the stage where the address view is built; that is the initial configuration for the endpoint/service-consumed view.
+- Provider-configured interfaces must be present before that view, so node modules still run during cluster transformations.
+- Services consume addresses and must not influence them through **service selection**. Later stages may add NixOS configuration; the resulting stage view is allowed to grow.
+- Recomputing in `eval.clusterConfig` avoids an extra pipeline phase and keeps address resolution a pure function of the current configuration.
+- References resolve their target through `resolveAddress`, which accepts only concrete providers, so one-level aliases cannot cycle.
 
 **Consequences:**
 
 - keepalived participation is declared per node, not derived from roles.
 - There is no selection hook in the provider contract.
-- Endpoints still resolve after service selection; addresses do not.
-- Resolution is computed once per cluster and reused.
+- Endpoints resolve after service selection and consume the first address view after initial evaluation.
+- Later tooling/config views may include addresses added by later stages.
+- Resolvers must not read `clusterConfig.network.addresses`; that would make resolution depend on its own output.
+- There is no initial-config snapshot or separate address phase.
 
 ## D15: Address providers are the only provider concept
 
@@ -290,7 +293,7 @@ This document records design decisions that are not obvious from the code, in pa
 
 ## D16: Inference selects exactly one address
 
-**Decision:** `inference` adopts exactly one static address from an interface. `family` selects the address family, `cidr` narrows candidates by containment, and `index` is the explicit tiebreaker. There is no first-match rule, and a DHCP-only interface is an error.
+**Decision:** `inference` adopts exactly one static address from an interface. `family` selects the address family, `cidr` narrows candidates by containment, and `index` is the zero-based explicit tiebreaker. `family` is required when `cidr` is absent; if both are absent, resolution is an error. There is no first-match rule, and a DHCP-only interface is an error.
 
 **Context:** interfaces can have several addresses, and IPv6 commonly does. A simple “the address of this interface” rule is not precise.
 
@@ -303,9 +306,10 @@ This document records design decisions that are not obvious from the code, in pa
 
 **Consequences:**
 
-- Errors list candidates with indices.
+- Errors list candidates with zero-based indices.
+- Out-of-range `index` is an error.
 - Arbitrary prefix lengths are supported for both families, including non-hextet-aligned IPv6 prefixes.
-- Inference reads the initial node configuration, not service-added configuration.
+- Inference reads the node configuration of the current stage; the first view after initial evaluation is what endpoints consume.
 - DHCP-only interfaces use `known` for a stable reservation or a name for a dynamic lease.
 
 ## D17: nodeAddress promotes one node address
@@ -322,9 +326,9 @@ This document records design decisions that are not obvious from the code, in pa
 
 **Consequences:**
 
-- Resolution reads node-scope addresses in the same single resolution phase; there is no ordered sub-pass.
-- The copy follows inference and node references.
-- The cluster address has its own tags and intents; visibility defaults to the target's.
+- Resolution reads the concrete node address from the current stage; no ordered sub-pass is required.
+- The copy follows inference or another concrete provider, but not a `reference` or another `nodeAddress`.
+- The cluster address has its own tags and intents; visibility defaults to `"cluster"` like every address leaf.
 - If the node is down, the address is down, and the documentation says so.
 - On a node, `reference` is the equivalent.
 
@@ -344,6 +348,7 @@ This document records design decisions that are not obvious from the code, in pa
 
 - `node.modules` runs before the first node evaluation.
 - No role or selector is consulted.
+- A cluster VIP requires at least one participating machine or VM; a node input requires a matching cluster input with addresses. An externally realized VIP uses `known`.
 - Kubernetes and keepalived are reworked independently; no migration mapping is documented.
 
 ## D19: Endpoints are type-first
@@ -413,20 +418,22 @@ This document records design decisions that are not obvious from the code, in pa
 
 ## D22: References are one level
 
-**Decision:** `reference` and `nodeAddress` target concrete addresses produced by `interface`, `bridge`, `inference`, `known`, or `keepalived`. Chains are not allowed, so cycles cannot form.
+**Decision:** `reference` and `nodeAddress` target concrete addresses produced by `interface`, `bridge`, `inference`, `known`, or `keepalived`. Aliases use the framework-provided `resolveAddress` helper, which accepts only providers marked `concrete = true`. Chains are not allowed, so cycles cannot form.
 
-**Context:** chains have limited value and cycle detection cannot be implemented reliably in lazy evaluation.
+**Context:** chains have limited value and cycle detection is difficult in lazy evaluation. `reference` and `nodeAddress` should still use the normal provider contract rather than a separate framework post-pass.
 
 **Reasoning:**
 
 - Alias-of-alias adds indirection without a use case.
-- One level removes a class of errors and makes resolution order irrelevant.
+- One concrete target check removes a class of errors and makes resolution order irrelevant.
+- `resolveAddress` lets aliases be ordinary providers without exposing a special second resolver.
 - No detection claim is needed.
 
 **Consequences:**
 
-- No cycle handling.
-- A missing target is an error.
+- `reference` and `nodeAddress` have `concrete = false`; concrete providers default to `true`.
+- No cycle handling is required.
+- A missing or alias target is an error.
 - Two names for one address are expressed as two references to the same concrete address.
 
 ## D23: Endpoint names are derived, typed, and optional
@@ -499,7 +506,7 @@ This document records design decisions that are not obvious from the code, in pa
 
 ## D26: Known addresses are declared facts
 
-**Decision:** the `known` address provider declares a stable address that exists on a node or in a cluster without configuring it. It is inputless, supports node and cluster scope, writes nothing, and cannot verify the declaration. Node-scope addresses may carry an optional `interface`; cluster-scope addresses may not.
+**Decision:** the `known` address provider declares a stable address that exists on a node or in a cluster without configuring it. It is inputless, supports node and cluster scope, writes nothing, and cannot verify the declaration. It has no `interface` metadata; `input` is always `null` for a known address.
 
 **Context:** a DHCP reservation, a cloud-assigned address, an external VIP, or an address set by another tool is stable but absent from the evaluated configuration, so `inference` cannot see it.
 
@@ -514,7 +521,7 @@ This document records design decisions that are not obvious from the code, in pa
 - Declarations live at `network.known.addresses.<name>`; resolved `input = null`.
 - Both `node.resolve` and `cluster.resolve` apply; there is no `node.modules`.
 - Only stable addresses; dynamic leases use names.
-- The address exists only in the resolved view, not the initial node configuration.
+- The address exists only in the resolved view at the current stage, not as an interface address in the node configuration.
 - A stale declaration is a runtime failure, not an evaluation error.
 
 ## D27: Hostname endpoints are name-backed and unmanaged
@@ -662,7 +669,7 @@ Mixed local and non-local targets on one node are an error because one bind cann
 - `network.names.dns` is the current aggregate.
 - Name entries are flat; name type options define only type-specific fields.
 - `managed` is a framework field; `visibility`, `endpoints`, and `addresses` are aggregate metadata.
-- `visibility` is derived from endpoint visibility; users override it through endpoint `intents.visibility`.
+- `visibility` is derived from the effective endpoint visibility, which may inherit the minimum target address visibility; users override it through endpoint `intents.visibility`.
 - `addresses` contains target addresses, never per-node bind values.
 - Name providers receive alias entries and the complete aggregate entry directly.
 - `hostname` names are unmanaged entries.
@@ -670,22 +677,26 @@ Mixed local and non-local targets on one node are an error because one bind cann
 
 ## D34: Address-provider resolution is per provider input
 
-**Decision:** address-provider `resolve` runs once per provider input, not once per address. It receives `providerConfig`, which contains the input options and its `addresses`. `node.modules` receives the same `providerConfig`. `node.resolve` also receives the initial node configuration; `cluster.resolve` receives the cluster config. Each resolver returns an `addresses` attrset keyed by address name.
+**Decision:** address-provider callbacks run once per declared provider input, not once per address. They receive the complete `network.<provider>` root as `providerConfig`, plus the current `input` key (`null` for inputless providers). `providerConfig` contains every input and its options and `addresses`; no per-input providerConfig merge is needed. `node.modules` and `node.resolve` receive the same provider root and input. `node.resolve` receives the node configuration of the current stage; `cluster.resolve` receives the pre-address cluster configuration. Each resolver returns an `addresses` attrset keyed by address name.
 
-**Context:** the earlier signature did not show how a provider sees its input or address leaves, and a per-address callback would lack the complete device configuration.
+**Context:** providers often need all addresses of an input, and some need cross-input context. Per-input calls preserve flat address output and let the framework add `input`; passing only one input would hide the rest of the provider root.
 
 **Reasoning:**
 
 - Providers often need all addresses of an input to configure one device or service.
-- `node.modules` and `resolve` should see the same declaration.
-- The framework can still own names, tags, intents, and uniqueness.
+- Passing the whole provider root gives cross-input context without merging or copying.
+- Per-input calls keep the output keyed by address name and let the framework own `input`.
+- Node and cluster branches can have different option schemas.
+- The framework can still own type, names, tags, intents, and uniqueness.
 
 **Consequences:**
 
-- `node.modules` parameter list includes `providerConfig`.
-- Inputless providers receive the provider root as `providerConfig`.
-- `resolve` returns named address entries rather than one entry per callback.
-- References and `nodeAddress` remain one level only.
+- `providerConfig` is the whole provider root; `input` is separate.
+- Scope is implicit in the selected `node` or `cluster` branch; no `scope` input is passed.
+- `node.inputOptions` and `cluster.inputOptions` are separate; either may be `null` for an inputless scope.
+- `node.addressOptions` and `cluster.addressOptions` are separate.
+- `node.modules`, `node.resolve`, and `cluster.resolve` are optional; defaults are `[ ]`, `{ addresses = { }; }`, and `{ addresses = { }; }`.
+- `reference` and `nodeAddress` use `resolveAddress` and remain one level only.
 
 ## D35: Name types are extension types
 

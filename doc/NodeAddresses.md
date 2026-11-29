@@ -29,11 +29,11 @@ runtime discovery are not addresses; they are handled by [names](NameProviders.m
 | Layer | Who | Location | Purpose |
 | --- | --- | --- | --- |
 | register a provider | provider author | `extensions.addressProviders.<name>` | teach ClusterConfig how to produce addresses |
-| declare a node address | cluster user | `machines.<n>.network.<provider>.<input>.addresses.<name>` | assign an address to a machine or VM |
+| declare a node address | cluster user | `machines.<n>.network.<provider>.<input>.addresses.<name>` or `vms.<n>.network.<provider>.<input>.addresses.<name>` | assign an address to a machine or VM |
 | declare a cluster address | cluster user | `clusters.<c>.network.<provider>.<input>.addresses.<name>` | define an address not owned by one node |
-| resolve | framework | after the initial node evaluation | build the provider-independent view |
+| resolve | framework | from the current stage in `eval.clusterConfig` | build the provider-independent view |
 | consume | service implementations and tooling | `clusterConfig.clusters.<c>…network.addresses` | select addresses for endpoints |
-| realize | provider node modules | `networking.interfaces`, keepalived | configure the actual machine |
+| realize | provider node modules | `networking.interfaces`, keepalived | configure the actual machine or VM |
 
 `<input>` is omitted for inputless providers such as `known`, which declare at
 `network.known.addresses.<name>`.
@@ -140,7 +140,7 @@ built.
 | Provider | Address options |
 | --- | --- |
 | `interface`, `bridge`, `keepalived` | `ipv4`, `ipv6` |
-| `known` | `ipv4`, `ipv6`, optional `interface` (node scope) |
+| `known` | `ipv4`, `ipv6` |
 | `inference` | `family`, `cidr`, `index` |
 | `reference` | none |
 | `nodeAddress` | `address`, the name of the node address to copy |
@@ -163,7 +163,7 @@ Address names live in two independent namespaces:
 | node | one node | the same name may exist on other nodes |
 | cluster | one cluster | independent of node names |
 
-Within **one node**, names are unique across all providers, inputs, and kinds:
+Within **one node**, names are unique across all providers, inputs, and types:
 
 ```nix
 machines.node1.network.interface.eth1.addresses.primary = { ... };
@@ -181,9 +181,9 @@ machines.node2.network.interface.eth0.addresses.primary = { ... };
 ```
 
 A node address `api` and a cluster address `api` may coexist, because node and cluster scopes
-are independent. Kind grouping does not relax uniqueness: `ip` and a future `unix` cannot
-both define `primary` on the same node. A bare name therefore always identifies exactly one
-address in its scope, which is what `bind` and endpoint selectors rely on.
+are independent. Type grouping does not relax uniqueness: two addresses of different types
+cannot both define `primary` on the same node. A bare name therefore always identifies exactly
+one address in its scope, which is what `bind` and endpoint selectors rely on.
 
 Reusing a name across nodes is a useful correlation:
 
@@ -226,26 +226,32 @@ Two providers read other addresses instead of producing one from configuration:
 
 References are **one level only**: the target must be an address produced by a concrete
 provider (`interface`, `bridge`, `inference`, `known`, `keepalived`). A reference copies the
-target's resolved value and adds its own tags and intents; it does not re-resolve or create a
-different address. Chains are not part of the model, so a cycle cannot form and no cycle
+target's resolved family values and adds its own tags and intents; it does not re-resolve or
+create a different address. `reference` and `nodeAddress` are ordinary alias providers; they use the framework-provided `resolveAddress` helper, which accepts only
+concrete providers. Chains are not part of the model, so a cycle cannot form and no cycle
 detection is required. This keeps alias-of-alias indirection out of the configuration; if two
 names are needed, both reference the concrete address.
 
 ## Resolution
 
-Addresses resolve in **one phase**, after the initial node evaluation and during the `clusterConfig` assembly.
+Addresses are resolved by `eval.clusterConfig` from the configuration at the **current stage**.
+Provider node modules are still contributed earlier, during cluster transformations, so
+`networking.interfaces` and provider-specific NixOS configuration are present before the first
+evaluation. The address view is built lazily when `clusterConfig` is evaluated:
 
-- `inference` reads the initial node configuration.
-- `nodeAddress` copies one node address into cluster scope.
-- A `reference` copies a concrete address in the same scope; references never chain.
-- Provider node modules — interface configuration, bridges, and keepalived — are contributed
-  earlier, during cluster transformations, so `networking.interfaces` and `node.ips` already
-  contain them when the initial evaluation runs.
+- `inference` reads the node configuration of the current stage;
+- `nodeAddress` resolves one concrete node address in the current stage;
+- `reference` resolves a concrete target in the same scope; references never chain;
+- `node.resolve` and `cluster.resolve` may not read `clusterConfig.network.addresses`, which
+  would make resolution depend on its own output.
 
-A lazy, one-pass implementation is valid. Declaration order and attribute order are not
-semantic. Resolution is computed **once per cluster** and reused; it is not re-derived per
-node or per package. See
-[D14](Decisions.md#d14-addresses-resolve-in-one-phase-after-the-initial-evaluation).
+The address view is not frozen after the first evaluation. The first view after the initial
+evaluation is what endpoints and service modules consume; later stages may observe addresses
+added to the configuration by later stages. See
+[D14](Decisions.md#d14-addresses-resolve-from-the-current-stage).
+
+Declaration order and attribute order are not semantic. Resolution is computed per cluster and
+reused within a stage; it is not re-derived per node or per package.
 
 Only evaluated configuration is visible. DHCP leases, SLAAC, temporary IPv6 addresses, and
 runtime discovery are not addresses; a node reachable only through such a mechanism must be
@@ -265,8 +271,11 @@ them and to record what an address is for. `intents.visibility` is that structur
 | `site` | the local network |
 | `public` | arbitrary external clients |
 
-The ordering is `loopback < node < cluster < site < public`. The default is `"cluster"`.
-Name aggregates use the minimum across contributing endpoints.
+The ordering is `loopback < node < cluster < site < public`. Every address leaf defaults to
+`"cluster"`, including `reference` and `nodeAddress`. An `ip` endpoint that does not set
+`intents.visibility` inherits the **minimum** visibility of its resolved target addresses;
+endpoints without address targets fall back to `"cluster"`. Name aggregates use the minimum
+across contributing endpoints.
 
 Consumers use it for selection and validation. Endpoint bind validation is the current narrow
 exception: a target with `loopback` or `node` visibility constrains the bind, as described in
@@ -291,8 +300,8 @@ This section is for provider and service authors. Cluster users do not need it.
 | Question | Answer |
 | --- | --- |
 | What | a provider-independent resolved address object |
-| Where | node: `clusterConfig.clusters.<c>.machines.<n>.network.addresses.<kind>.<name>`; cluster: `clusterConfig.clusters.<c>.network.addresses.<kind>.<name>` |
-| When | after address resolution and before endpoint resolution; for provider/service authors and tooling, not cluster-user declarations |
+| Where | node: `clusterConfig.clusters.<c>.machines.<n>.network.addresses.<type>.<name>` or `...vms.<n>...`; cluster: `clusterConfig.clusters.<c>.network.addresses.<type>.<name>` |
+| When | from the current stage during `eval.clusterConfig`; the first view after initial evaluation is used by endpoints, later views may include added configuration |
 
 The object is data, not a declaration: changing it does nothing.
 
@@ -300,7 +309,6 @@ The object is data, not a declaration: changing it does nothing.
 clusterConfig.clusters.lab.machines.node1.network.addresses.ip.podman = {
   provider = "bridge";
   input = "br0";
-  interface = "br0";
   ipv4 = { address = "10.0.0.20"; prefixLength = 24; };
   ipv6 = null;
   intents.visibility = "node";
@@ -310,9 +318,12 @@ clusterConfig.clusters.lab.machines.node1.network.addresses.ip.podman = {
 
 - `provider` and `input` record how the address was produced; `input` is `null` for an
   inputless provider such as `known`.
-- `interface` is the device the address belongs to, when the provider has one.
+- `input` is the provider input: a device, bridge, VRRP
+  instance, target address name, or node name.
 - `ipv4` and `ipv6` are family payloads; at least one is non-null.
-- `kind` and `name` are not repeated: they are the path.
+- `provider`, `input`, `tags`, and `intents` are added by the framework. The provider supplies
+  the family payloads.
+- `type` and `name` are not repeated: they are the path.
 
 The object is deliberately provider-independent. A service selects an address by name and
 reads the same shape whether it came from an interface, a bridge, inference, or a copy.

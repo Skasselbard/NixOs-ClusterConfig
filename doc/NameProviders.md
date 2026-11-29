@@ -103,9 +103,10 @@ Resolved entries are **flat**: the fields are inserted directly into
 | `addresses` | framework aggregate | no | yes |
 
 `managed` is common framework metadata, not a `dns`-specific option. `visibility` is derived
-from endpoint visibility and can be overridden through endpoint `intents.visibility`.
-`endpoints` and `addresses` are aggregate metadata; `addresses` contains target addresses,
-never per-node bind values.
+from the **effective** endpoint visibility: endpoints may inherit the minimum target address
+visibility, while endpoints without address targets fall back to `"cluster"`. It can be
+overridden through endpoint `intents.visibility`. `endpoints` and `addresses` are aggregate
+metadata; `addresses` contains target addresses, never per-node bind values.
 
 `network.names.<nameType>` are generated only for registered
 name types. Unknown name types fail during evaluation. A future name type can define different
@@ -173,7 +174,9 @@ The minimum uses the order:
 loopback < node < cluster < site < public
 ```
 
-`cluster` is the default for endpoint visibility.
+`cluster` is the fallback for endpoint visibility when the endpoint has no target address.
+An `ip` endpoint that does not set `intents.visibility` inherits the minimum visibility of its
+target addresses.
 
 ## Registering a name provider
 

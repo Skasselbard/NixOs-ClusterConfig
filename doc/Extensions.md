@@ -289,7 +289,7 @@ Many extension closures (packages, late config) receive a `{ clusterConfig }` ar
 - `clusterConfig.clusters.<name>.vms.<name>` — VM info (name, fqdn, ips, config, services, host, backend, etc.)
 - `clusterConfig.clusters.<name>.nodes.<name>` — unified node info — contains **both** machines and VMs
 - `clusterConfig.clusters.<name>.services.<name>` — service info with resolved selectors and roles
-- `clusterConfig.clusters.<name>.network.addresses.<kind>.<name>` — resolved node and cluster addresses
+- `clusterConfig.clusters.<name>.network.addresses.<type>.<name>` — resolved node and cluster addresses
 - `clusterConfig.clusters.<name>.network.endpoints.<service>.<type>.<name>` — resolved endpoint catalogue
 - `clusterConfig.clusters.<name>.network.names.<nameType>.<fqdn>` — resolved name aggregate
 - `clusterConfig.clusters.<name>.network.nameProviders.<service>` — read-only name-provider view with filtered names

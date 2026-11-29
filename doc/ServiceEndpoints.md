@@ -178,7 +178,7 @@ Framework-owned fields are added around the type options:
 | `required` | required, no default | no | whether the service can run without this endpoint |
 | `description` | default `""` | no | documentation for users and tooling |
 | `servingRoles` | default `[ ]` | no | service roles allowed to serve the endpoint; empty means all selected nodes |
-| `intents.visibility` | default `"cluster"` | yes, override | intended audience |
+| `intents.visibility` | default `null`; inherits target visibility or falls back to `"cluster"` | yes, override | intended audience |
 
 ### Resolver inputs
 
@@ -248,7 +248,7 @@ services.kubernetes.endpoints.exposes.ip.api = {
 | `port` | default | override |
 | `required` | yes | no |
 | `description` | yes | no |
-| `intents.visibility` | default | override |
+| `intents.visibility` | default `null`; inherits target address visibility | override |
 
 ## `hostname` endpoints
 
@@ -294,7 +294,7 @@ services.database.endpoints.exposes.hostname.db = {
 | `required` | yes | no |
 | `description` | yes | no |
 | `servingRoles` | default `[ ]`; role names | no |
-| `intents.visibility` | default | override |
+| `intents.visibility` | default `null`; no address target, so falls back to `"cluster"` | override |
 
 ## `unix` endpoints
 
@@ -948,7 +948,6 @@ clusterConfig.clusters.lab.network.endpoints.kubernetes.ip.api = {
       address = {
         provider = "interface";
         input = "eth0";
-        interface = "eth0";
         ipv4 = { address = "10.0.0.100"; prefixLength = 24; };
         ipv6 = null;
         intents.visibility = "cluster";
@@ -1037,8 +1036,11 @@ The ordering is:
 loopback < node < cluster < site < public
 ```
 
-`cluster` is the default for addresses and endpoints. The endpoint declaration may override
-the registration value.
+`cluster` is the default for every address. Endpoint `intents.visibility` defaults to `null`:
+an `ip` endpoint inherits the **minimum** visibility of its resolved target addresses; an
+endpoint without an address target falls back to `"cluster"`. The endpoint declaration may
+override the registration value, and an explicit endpoint visibility may exceed the target
+visibility.
 
 It is a structured semantic input, not proof of reachability. It drives bind validation,
 name-provider eligibility, and future consumers such as DNS zone selection. It does not create
@@ -1055,8 +1057,10 @@ visibility; see [Address and bind selectors](#address-and-bind-selectors) and
 ## Evaluation order and limits
 
 Endpoints resolve in **one phase**, after service selection and before the module
-transformations that inject `clusterConfig` into node modules. Addresses are already resolved
-at that point. Names are aggregated after endpoints; name providers filter names after that.
+transformations that inject `clusterConfig` into node modules. The address view consumed here
+is the first view after initial evaluation; later stage views may include added configuration
+but do not change resolved endpoints. Names are aggregated after endpoints; name providers
+filter names after that.
 
 - Endpoint resolvers may read declared service options, resolved roles and selectors,
   addresses, the initial node configuration, and the pre-resolution `clusterConfig`.
