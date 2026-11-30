@@ -1,3 +1,6 @@
+# Generates the provider-keyed declaration tree under network.<provider>.
+# The resolved network view is generated separately in nixosOptions.nix and
+# never contains these declaration options.
 { lib, config }:
 
 let

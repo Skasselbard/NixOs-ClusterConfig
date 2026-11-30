@@ -1,7 +1,8 @@
 # Address Providers
 
-> **Status:** design draft. No provider in this document is implemented yet. The catalogue is
-> written first so that behaviour and resolved shapes can be reviewed before code exists.
+> **Status:** design draft. The Phase 1 providers `interface`, `match`, `bridge`, `inference`,
+> and `known` and the built-in `ip` address type are implemented. The Phase 2 alias and complex
+> providers are still design-only.
 
 An **address provider** turns a declaration into addresses. Most providers also configure the
 node as a side effect: `interface` assigns a static address, `bridge` creates a bridge and
@@ -29,8 +30,9 @@ The network namespace contains related but distinct things:
 ## Builtin address provider catalogue
 
 The table lists what ships with ClusterConfig, which scopes each provider supports, and what
-its input means. `type` is the address-backed endpoint type; the only current value is `ip`.
-Alias providers inherit the target type. Detailed sections follow.
+its input means. `type` is a registered address type under `extensions.addressTypes`; the only
+current built-in type is `ip`. Address types are distinct from endpoint types. Alias providers
+inherit the target type. Detailed sections follow.
 
 | Provider | Scopes | Input | Type | Produces |
 | --- | --- | --- | --- | --- |
@@ -53,6 +55,11 @@ under `clusterConfigModules`; `clusterConfigModules.addressProviders.default` in
 `clusterConfigModules.default` includes that bundle. A deployment can omit the default module
 and import different provider modules instead. Registering the same provider name twice is an
 error.
+
+Address types are registered under `extensions.addressTypes`. The built-in `ip` type owns the
+closed `ipv4`/`ipv6` payload schema and its validation. `clusterConfigModules.addressTypes.default`
+contains it, and `clusterConfigModules.addressProviders.default` imports that bundle. A deployment
+that imports an individual provider module must also import the address type its `type` references.
 
 ## `interface`
 
@@ -426,7 +433,7 @@ config.extensions.addressProviders.keepalived = {
 
 | Part | Purpose |
 | --- | --- |
-| `type` | address-backed endpoint type; currently only `ip`; alias providers inherit the target type |
+| `type` | registered address type; built-in `ip`; alias providers inherit the target type |
 | `node.inputOptions` | options for one node input; default `{ }`; `null` makes node scope inputless |
 | `cluster.inputOptions` | options for one cluster input; default `{ }`; `null` makes cluster scope inputless |
 | `node.addressOptions` | options specific to one node address leaf; default `{ }` |

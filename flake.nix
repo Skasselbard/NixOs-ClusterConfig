@@ -103,11 +103,22 @@
 
       clusterConfigModules = {
 
+        # Built-in address types. Providers reference these type names and the
+        # resolved network view is generated from this registry.
+        addressTypes = {
+          default = {
+            imports = [ self.clusterConfigModules.addressTypes.ip ];
+          };
+
+          ip.imports = [ "${self}/src/modules/addressTypes/ip.nix" ];
+        };
+
         # Built-in address providers. Import individual providers or replace
         # this bundle when a deployment needs a different provider catalogue.
         addressProviders = {
           default = {
             imports = [
+              self.clusterConfigModules.addressTypes.default
               self.clusterConfigModules.addressProviders.interface
               self.clusterConfigModules.addressProviders.match
               self.clusterConfigModules.addressProviders.bridge

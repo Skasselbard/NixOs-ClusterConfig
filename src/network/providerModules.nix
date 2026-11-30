@@ -1,3 +1,8 @@
+# Injects provider node modules before the first node evaluation.
+#
+# This runs as a cluster transformation because it needs the declaration tree,
+# not the resolved node configuration. A provider contributes modules only for
+# inputs the node actually declares.
 { lib, clusterlib }:
 
 let

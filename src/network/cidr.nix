@@ -1,3 +1,8 @@
+# IPv4/IPv6 CIDR parsing and containment used by the inference provider.
+#
+# Containment is decided on bit lists rather than integer masks. Nix integers
+# are too small for a 128-bit IPv6 address, so converting to an integer would
+# overflow before the prefix comparison.
 { lib }:
 
 let

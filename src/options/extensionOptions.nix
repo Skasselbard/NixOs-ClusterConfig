@@ -44,7 +44,27 @@ let
       ;
   };
 
+  # Address types own resolved payload schemas; providers reference them by
+  # name. The registries are kept separate because a provider is not a type.
+  addressTypeOptions = import ./addressTypeOptions.nix {
+    inherit lib optionTreeValueWorkaround;
+  };
+
   providerNames = builtins.attrNames config.extensions.addressProviders;
+  addressTypeNames = builtins.attrNames config.extensions.addressTypes;
+
+  reservedResolvedAddressNames = [
+    "provider"
+    "input"
+    "tags"
+    "intents"
+  ];
+
+  resolvedAddressOptionConflict =
+    addressType:
+    lib.any (
+      name: builtins.elem name reservedResolvedAddressNames
+    ) (builtins.attrNames (addressType.resolvedOptions or { }));
 
   reservedProviderNames = [
     "addresses"
@@ -131,6 +151,8 @@ let
   };
 
   extensionType = {
+
+    addressTypes = addressTypeOptions.addressTypes;
 
     addressProviders = addressProviderOptions.addressProviders;
 
@@ -401,11 +423,30 @@ in
           let
             provider = config.extensions.addressProviders.${name};
           in
+          provider.type == null || builtins.hasAttr provider.type config.extensions.addressTypes
+        ) providerNames;
+        message = "clusterConfig: every typed address provider must reference a registered address type";
+      }
+      {
+        assertion = lib.all (
+          name:
+          let
+            provider = config.extensions.addressProviders.${name};
+          in
           !(scopeReservedConflict provider "node") && !(scopeReservedConflict provider "cluster")
         ) providerNames;
         message = ''
           clusterConfig: address provider options must not redeclare the
           framework fields addresses, tags, or intents.
+        '';
+      }
+      {
+        assertion = lib.all (
+          name: !(resolvedAddressOptionConflict config.extensions.addressTypes.${name})
+        ) addressTypeNames;
+        message = ''
+          clusterConfig: address types must not redeclare the framework fields
+          provider, input, tags, or intents.
         '';
       }
     ];

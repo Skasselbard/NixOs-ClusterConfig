@@ -1,7 +1,8 @@
-{ lib, ... }:
+# Infers one existing address from the current node configuration.
+{ lib, clusterlib, ... }:
 
 let
-  cidr = import ../../network/cidr.nix { inherit lib; };
+  cidr = clusterlib.network.cidr;
 
   addressOptions = {
     family = lib.mkOption {

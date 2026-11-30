@@ -53,7 +53,7 @@ let
   providerSubmodule = submodule {
     options = {
       type = mkOption {
-        description = "The address-backed endpoint type produced by this provider.";
+        description = "The registered address type produced by this provider.";
         type = nullOr str;
         default = null;
       };

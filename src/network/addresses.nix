@@ -1,3 +1,9 @@
+# Framework-internal address resolver.
+#
+# Providers return only type-defined payloads. This module owns strict name
+# matching, type validation delegation, metadata assembly, uniqueness, and the
+# one-level `resolveAddress` helper. It is intentionally not exported through
+# clusterlib: provider code must use the resolver passed into its callbacks.
 { lib }:
 
 let
@@ -8,59 +14,16 @@ let
   attrNames = builtins.attrNames;
   elem = builtins.elem;
   isAttrs = builtins.isAttrs;
-  isInt = builtins.isInt;
-  isString = builtins.isString;
 
   sortedNames = names: lib.sort builtins.lessThan names;
 
   providerNames = config: attrNames config.extensions.addressProviders;
 
-  normalizeFamily =
-    familyName: value:
-    if value == null then
-      null
-    else if !(isAttrs value) then
-      throw "address payload ${familyName} must be an attribute set"
-    else
-      let
-        unknown = filter (name: !(elem name [ "address" "prefixLength" ])) (attrNames value);
-      in
-      if unknown != [ ] then
-        throw "address payload ${familyName} has unknown field(s): ${lib.concatStringsSep ", " unknown}"
-      else if !(value ? address) || !(value ? prefixLength) then
-        throw "address payload ${familyName} requires address and prefixLength"
-      else if !(isString value.address) || value.address == "" then
-        throw "address payload ${familyName}.address must be a non-empty string"
-      else if !(isInt value.prefixLength) then
-        throw "address payload ${familyName}.prefixLength must be an integer"
-      else if value.prefixLength < 0 || value.prefixLength > (if familyName == "ipv4" then 32 else 128) then
-        throw "address payload ${familyName}.prefixLength is out of range"
-      else
-        {
-          inherit (value) address prefixLength;
-        };
-
-  normalizePayload =
-    providerName: type: name: payload:
-    if type == null then
-      throw "address provider '${providerName}' does not declare a type"
-    else if type != "ip" then
-      throw "address provider '${providerName}' uses unsupported address type '${type}'"
-    else if !(isAttrs payload) then
-      throw "address '${name}' from provider '${providerName}' must resolve to an attribute set"
-    else
-      let
-        unknown = filter (field: !(elem field [ "ipv4" "ipv6" ])) (attrNames payload);
-        ipv4 = normalizeFamily "ipv4" (payload.ipv4 or null);
-        ipv6 = normalizeFamily "ipv6" (payload.ipv6 or null);
-      in
-      if unknown != [ ] then
-        throw "address '${name}' from provider '${providerName}' has unknown payload field(s): ${lib.concatStringsSep ", " unknown}"
-      else if ipv4 == null && ipv6 == null then
-        throw "address '${name}' from provider '${providerName}' requires at least one of ipv4 or ipv6"
-      else
-        { inherit ipv4 ipv6; };
-
+  # Payload validation belongs to the registered address type. The resolver
+  # only enforces that the type exists and that the provider returned exactly
+  # the declared names.
+  # Framework-owned metadata comes from the declaration. Providers never set
+  # these fields and aliases must not inherit them from their target.
   metadata =
     declaration:
     {
@@ -95,6 +58,19 @@ let
     let
       providers = config.extensions.addressProviders;
 
+      normalizePayload =
+        { providerName, type, name, payload }:
+        let
+          typeDefinition =
+            config.extensions.addressTypes.${type}
+              or (throw "address provider '${providerName}' uses unregistered address type '${type}'");
+          validate = typeDefinition.validate;
+        in
+        if validate == null then
+          payload
+        else
+          validate { inherit providerName name payload; };
+
       scopeArgs =
         {
           scope,
@@ -125,6 +101,8 @@ let
               ;
           };
 
+      # Resolve one provider input and wrap each payload with framework
+      # metadata. This is the only place that enforces strict name matching.
       callResolve =
         {
           scope,
@@ -184,10 +162,15 @@ let
                   inherit input;
                 }
                 // metadata declared.${name}
-                // normalizePayload providerName provider.type name payload;
+                // normalizePayload {
+                  inherit providerName name payload;
+                  type = provider.type;
+                };
             }
           ) resolvedAddresses;
 
+      # Every declared input produces exactly one resolver invocation. An
+      # inputless provider has the single synthetic input `null`.
       inputsFor =
         providerName:
         let
@@ -202,6 +185,8 @@ let
         else
           map (input: { inherit input; inputConfig = providerConfig.${input}; }) (attrNames providerConfig);
 
+      # Alias support is deliberately one level deep: the target must be found
+      # unambiguously and is resolved by its own concrete provider.
       resolveAddress =
         { scope, nodeName ? null, addressName }:
         let
@@ -284,6 +269,8 @@ let
         ) (inputsFor providerName)
       ) (providerNames config);
     in
+    # Address names are unique across providers, inputs, and types in one
+    # scope. The type is the first key of the resolved view.
     lib.foldl' (
       state: entries:
       attrsets.foldlAttrs (

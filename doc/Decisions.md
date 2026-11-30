@@ -50,7 +50,7 @@ This document records design decisions that are not obvious from the code, in pa
 **Consequences:**
 
 - `machineOption` reads the **initial** configuration. Options that are only added later — by service modules, or by the `clusterConfig` injected for the final evaluation — are not visible to selectors. This is inherent to the staged build: a service cannot select nodes based on its own effects.
-- `clusterTransformations` no longer populate `node.services`; `moduleTransformations` do. See [Extensions](Extensions.md#7-transformations-extensionstransformations).
+- `clusterTransformations` no longer populate `node.services`; `moduleTransformations` do. See [Extensions](Extensions.md#8-transformations-extensionstransformations).
 - Prefer `filters.nodeOption` for declared data: it has no stage restrictions and does not need a node evaluation. `machineOption` forces every node's initial configuration up to the queried path, which costs a few hundred milliseconds per node.
 - Selection stays a single-direction relation: nodes are selected for services, never services for nodes. See [D1](#d1-service-level-tags-are-not-supported).
 
@@ -170,7 +170,7 @@ This document records design decisions that are not obvious from the code, in pa
 
 ## D10: Addresses are declared provider-first and named per node or cluster
 
-**Decision:** addresses are declared as `network.<provider>.<input>.addresses.<name>`, or as `network.<provider>.addresses.<name>` when the provider is inputless. Provider options live at the input level or at the address leaf, while `tags` and `intents` are framework-owned. Resolved addresses are grouped by type under `network.addresses.<type>.<name>` without repeating the type or the name. `type` is the address-backed endpoint type; `ip` is the only current value. A node address name is unique within its node; a cluster address name is unique within its cluster. The same name may exist on other nodes, and node and cluster names are independent. `primary` is a naming convention, not an inferred default.
+**Decision:** addresses are declared as `network.<provider>.<input>.addresses.<name>`, or as `network.<provider>.addresses.<name>` when the provider is inputless. Provider options live at the input level or at the address leaf, while `tags` and `intents` are framework-owned. Resolved addresses are grouped by type under `network.addresses.<type>.<name>` without repeating the type or the name. `type` is a registered address type; `ip` is the only current built-in value. A node address name is unique within its node; a cluster address name is unique within its cluster. The same name may exist on other nodes, and node and cluster names are independent. `primary` is a naming convention, not an inferred default.
 
 **Context:** an address-first shape required addresses to reference interfaces; a flat shape could not express device configuration shared by several addresses. Virtual providers such as `inference` and `reference` have no natural interface.
 
@@ -785,3 +785,41 @@ Mixed local and non-local targets on one node are an error because one bind cann
 - The resolved `input` for `match` is the logical input name, not the matched kernel name.
 - A match that finds no interface is a runtime failure, not an evaluation error.
 - Do not configure the same interface through both `interface` and `match`.
+
+## D38: Address types are extension types
+
+**Decision:** address types are registered under `extensions.addressTypes.<type>`. An address
+type owns the closed resolved payload schema (`resolvedOptions`) and a `validate` function that
+normalizes one provider payload. It may also expose `declarationOptions` for providers that let
+users write the payload literally. Built-in `ip` is registered through the same mechanism. The
+framework owns `provider`, `input`, `tags`, and `intents`. A typed provider must reference a
+registered address type, and the resolved `network.addresses.<type>` path exists only for
+registered types. Address types are distinct from endpoint types.
+
+**Context:** D10 and D34 refer to the address type as the owner of the payload schema, but the
+original design did not define an extension point for it. Hard-coding `ip` in the resolved view
+would prevent other address types and would leave the docs’ “schema defined by the address
+type” statement without an implementation.
+
+**Reasoning:**
+
+- Endpoint types and name types are already extension types; address types need the same
+  ownership boundary.
+- Providers and the framework should not duplicate payload validation.
+- Generating `network.addresses.<type>` from the registry rejects unknown types at evaluation
+  time instead of discovering them only in a resolver.
+- A type-level `validate` function keeps payload schemas closed without teaching the resolver
+  every built-in shape.
+- `declarationOptions` lets providers reuse type payload options without making them mandatory
+  for providers such as `inference`, which resolves from existing configuration.
+
+**Consequences:**
+
+- `extensions.addressTypes.ip` is a normal built-in registration.
+- A provider `type` must be registered; providers with an unknown type fail evaluation.
+- The resolved address option tree is generated from the registry, one option path per type.
+- `ip` declares `ipv4` and `ipv6`, and its validator rejects unknown payload fields and empty
+  payloads.
+- Address type `resolvedOptions` may not redeclare `provider`, `input`, `tags`, or `intents`.
+- Address types and endpoint types are separate registries even when a provider says its type
+  backs an endpoint type.

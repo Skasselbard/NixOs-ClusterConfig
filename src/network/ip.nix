@@ -1,8 +1,10 @@
+# Pure `ip` payload helpers shared by providers through clusterlib.network.ip.
+# The provider returns a resolved payload; these helpers translate it into the
+# NixOS and systemd-networkd representations.
 { lib }:
 
 let
 
-  optional = lib.optional;
   concatMap = lib.concatMap;
 
   familyAddress =

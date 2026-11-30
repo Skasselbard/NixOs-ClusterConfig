@@ -1,12 +1,12 @@
+# Common address fields owned by the framework, independent of address type.
+# Type-specific payload options are contributed by extensions.addressTypes.
 { lib }:
 
 let
 
   mkOption = lib.mkOption;
 
-  attrsOf = lib.types.attrsOf;
   enum = lib.types.enum;
-  int = lib.types.int;
   listOf = lib.types.listOf;
   nullOr = lib.types.nullOr;
   str = lib.types.str;
@@ -20,7 +20,8 @@ let
     "public"
   ];
 
-  # Tags are a set: modules may add tags without repeating values.
+  # Tags behave like a set: several modules may contribute tags for the same
+  # address without creating duplicates.
   tagSetType = (listOf str) // {
     merge = loc: defs: lib.unique ((listOf str).merge loc defs);
   };
@@ -33,6 +34,8 @@ let
     };
   };
 
+  # Framework-owned declaration fields. Address types contribute only their
+  # payload options; providers must not redeclare these fields.
   declarationLeafOptions = {
     tags = mkOption {
       description = ''
@@ -49,35 +52,9 @@ let
     };
   };
 
-  familyType = submodule {
-    options = {
-      address = mkOption {
-        description = "The IP address without a prefix length.";
-        type = str;
-      };
-
-      prefixLength = mkOption {
-        description = "The routing prefix length.";
-        type = lib.types.ints.between 0 128;
-      };
-    };
-  };
-
-  ipAddressOptions = {
-    ipv4 = mkOption {
-      description = "The IPv4 address payload.";
-      type = nullOr familyType;
-      default = null;
-    };
-
-    ipv6 = mkOption {
-      description = "The IPv6 address payload.";
-      type = nullOr familyType;
-      default = null;
-    };
-  };
-
-  resolvedLeafOptions = declarationLeafOptions // ipAddressOptions // {
+  # Common resolved fields. The type-specific payload is appended by the
+  # address-type registry when the resolved view is generated.
+  resolvedMetadataOptions = {
     provider = mkOption {
       description = "The provider that produced the address.";
       type = str;
@@ -88,25 +65,28 @@ let
       type = nullOr str;
       default = null;
     };
-  };
 
-  resolvedAddressesType = attrsOf (
-    attrsOf (
-      submodule {
-        options = resolvedLeafOptions;
-      }
-    )
-  );
+    tags = mkOption {
+      description = ''
+        Free-form classification used by address and endpoint selectors.
+      '';
+      type = tagSetType;
+      default = [ ];
+    };
+
+    intents = mkOption {
+      description = "Structured address semantics.";
+      type = submodule { options = intentsOptions; };
+      default = { };
+    };
+  };
 
 in
 {
   inherit
     declarationLeafOptions
-    familyType
     intentsOptions
-    ipAddressOptions
-    resolvedAddressesType
-    resolvedLeafOptions
+    resolvedMetadataOptions
     visibilityValues
     ;
 }

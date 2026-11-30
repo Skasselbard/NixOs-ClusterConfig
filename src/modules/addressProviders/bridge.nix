@@ -1,8 +1,8 @@
-{ lib, ... }:
+# Bridge provider. The bridge itself and all nested addresses share one input.
+{ config, lib, clusterlib, ... }:
 
 let
-  addressTypes = import ../../options/addressTypes.nix { inherit lib; };
-  ip = import ../../network/ip.nix { inherit lib; };
+  ip = clusterlib.network.ip;
 in
 {
   config.extensions.addressProviders.bridge = {
@@ -17,7 +17,7 @@ in
         };
       };
 
-      addressOptions = addressTypes.ipAddressOptions;
+      addressOptions = config.extensions.addressTypes.ip.declarationOptions;
 
       modules =
         { providerConfig, input, ... }:

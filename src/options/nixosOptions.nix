@@ -21,7 +21,46 @@ let
   forEachAttrIn = clusterlib.forEachAttrIn;
   listToAttrs = builtins.listToAttrs;
 
-  addressTypes = import ./addressTypes.nix { inherit lib; };
+  addressMeta = import ./addressTypes.nix { inherit lib; };
+
+  # The resolved view is generated from the registered address types. This is
+  # why an unknown type cannot appear under network.addresses: its option path
+  # does not exist.
+  addressTypeNames = builtins.attrNames config.extensions.addressTypes;
+
+  addressTypeOption =
+    typeName:
+    let
+      typeDefinition = config.extensions.addressTypes.${typeName};
+    in
+    mkOption {
+      description = "Addresses of type '${typeName}'.";
+      type = attrsOf (
+        submodule {
+          options = typeDefinition.resolvedOptions // addressMeta.resolvedMetadataOptions;
+        }
+      );
+      default = { };
+    };
+
+  addressTypeOptions = listToAttrs (
+    forEach addressTypeNames (
+      typeName: {
+        name = typeName;
+        value = addressTypeOption typeName;
+      }
+    )
+  );
+
+  networkType = submodule {
+    options = {
+      addresses = mkOption {
+        description = "Addresses grouped by registered address type.";
+        type = submodule { options = addressTypeOptions; };
+        default = { };
+      };
+    };
+  };
 
   clusterType.options = config.extensions.cluster.options // {
     fqdn = mkOption {
@@ -40,15 +79,7 @@ let
 
     network = mkOption {
       description = "The resolved cluster-scope network view.";
-      type = submodule {
-        options = {
-          addresses = mkOption {
-            description = "Cluster-scope addresses grouped by address type.";
-            type = addressTypes.resolvedAddressesType;
-            default = { };
-          };
-        };
-      };
+      type = networkType;
       default = { };
     };
 
@@ -245,15 +276,7 @@ let
 
     network = mkOption {
       description = "The resolved node-scope network view.";
-      type = submodule {
-        options = {
-          addresses = mkOption {
-            description = "Node-scope addresses grouped by address type.";
-            type = addressTypes.resolvedAddressesType;
-            default = { };
-          };
-        };
-      };
+      type = networkType;
       default = { };
     };
 

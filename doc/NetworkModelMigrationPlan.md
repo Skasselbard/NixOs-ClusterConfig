@@ -36,6 +36,10 @@ AI agents implementing this plan must follow these rules:
    earlier phases must leave existing `serviceAddresses` consumers working unchanged.
 8. **Record answers to the questions in each phase before coding that phase.** The
    question lists are gates, not optional notes.
+9. **Comment non-obvious implementation code.** Explain purpose, invariants, data shapes,
+   phase/ordering constraints, and workarounds. Do not comment obvious syntax. Give each new
+   module a short header comment and add focused comments to resolver, option-generation,
+   transformation, and helper code.
 
 ## Fixed decisions for this migration
 
@@ -62,6 +66,11 @@ These decisions are already accepted:
 - Built-in providers are normal cluster-config modules registered under
   `clusterConfigModules`. The default module includes them, and a deployment can omit the
   default module and import different provider modules instead.
+- Address types are extension types registered under `extensions.addressTypes`. Built-in `ip`
+  is a normal registration. The resolved `network.addresses.<type>` path is generated from the
+  registry, and a typed provider must reference a registered type.
+- Pure provider-facing helpers (`ip` and `cidr`) are exposed through `clusterlib.network`. The
+  strict address resolver and provider-module injector remain framework-internal.
 - A provider's node modules are copied into a node's `nixosModules` only when that node
   declares at least one input for that provider.
 - Address-provider `packages` live at the provider root and follow the service package
@@ -82,8 +91,9 @@ The following framework changes are pre-approved by this plan and may be impleme
 without a separate conceptual approval, provided they stay within the phase scope and
 do not alter existing behaviour outside the new feature:
 
-- add `extensions.addressProviders`, `extensions.endpointTypes`, and
-  `extensions.nameTypes`;
+- add `extensions.addressTypes`, `extensions.addressProviders`,
+  `extensions.endpointTypes`, and `extensions.nameTypes`;
+- expose pure `ip` and `cidr` provider helpers as `clusterlib.network`;
 - add node and cluster `network` declaration paths;
 - add framework-produced `network.addresses`, `network.endpoints`, `network.names`,
   and `network.nameProviders` views;
@@ -177,6 +187,11 @@ basic providers `interface`, `bridge`, `inference`, `known`, and `match`. Do not
 11. Provider `packages` live at the provider root, use the service package contract, and are
     exposed under `<cluster>.<provider>.<package>` with package-index kind `addressProvider`.
 12. The docs are updated in Phase 0. `known` and `match` are documented as Phase 1 providers.
+13. Address types are extension types. Built-in `ip` is registered under
+    `extensions.addressTypes`; the resolved address option tree is generated from the registry,
+    and providers with an unknown type fail evaluation.
+14. Pure provider-facing `ip` and `cidr` helpers are exposed through `clusterlib.network`. The
+    strict resolver and provider-module injector stay internal.
 
 ### Remaining implementation questions
 
@@ -185,12 +200,14 @@ Record answers here before coding.
 1. Which new source module owns the address registry, generated option trees, and pure
    resolution helpers, and which parts remain in `src/lib.nix` and `src/transformations.nix`?
 
-   **Answer:** `src/options/addressProviderOptions.nix` owns the registry option type and
-   uniqueness check; `src/options/addressTypes.nix` owns shared leaf/payload option types;
-   `src/options/networkOptions.nix` generates the provider-keyed declaration tree;
-   `src/network/addresses.nix` owns pure resolution, validation, metadata, uniqueness, and
-   `resolveAddress`; `src/network/providerModules.nix` owns node-module injection;
-   `src/network/cidr.nix` and `src/network/ip.nix` own CIDR and NixOS/networkd address helpers.
+   **Answer:** `src/options/addressProviderOptions.nix` owns the provider registry option type
+   and uniqueness check; `src/options/addressTypeOptions.nix` owns the address-type registry;
+   `src/options/addressTypes.nix` owns common framework metadata; `src/options/ipAddress.nix`
+   and `src/modules/addressTypes/ip.nix` own the built-in `ip` declaration/resolved schema and
+   validator; `src/options/networkOptions.nix` generates the provider-keyed declaration tree;
+   `src/network/addresses.nix` owns strict resolution, metadata, uniqueness, and `resolveAddress`;
+   `src/network/providerModules.nix` owns node-module injection; `src/network/cidr.nix` and
+   `src/network/ip.nix` own provider-facing helpers and are exposed as `clusterlib.network`.
    `src/lib.nix` only calls the resolver when building the current-stage views and removes
    declaration trees from copied nodes/clusters. `src/transformations.nix` only registers the
    provider-module transformation and provider package/index entries.
@@ -206,9 +223,10 @@ Record answers here before coding.
    nullable submodules; `inputOptions = nullOr (attrsOf optionTreeValueWorkaround)` (`null`
    means inputless); `addressOptions = attrsOf optionTreeValueWorkaround`; `modules` is `raw`
    with default `[ ]`; `resolve` is `raw` with default `null`; `packages = attrsOf packageType`.
-   `extensionOptions.nix` asserts that provider names do not collide with framework namespaces,
-   each provider has at least one scope, and provider options do not redeclare `addresses`,
-   `tags`, or `intents`.
+   Address types use the analogous `extensions.addressTypes` registry with `declarationOptions`,
+   `resolvedOptions`, and `validate`. `extensionOptions.nix` asserts that provider names do not
+   collide with framework namespaces, each provider has at least one scope, every typed provider
+   references a registered type, and provider/type options do not redeclare framework fields.
    **Decided by:** Implementation, approved Phase 1 plan
    **Date:** 2026-11-30
 
@@ -219,10 +237,11 @@ Record answers here before coding.
    **Answer:** Declaration options are generated by `networkOptions.nix` per scope: inputful
    providers get `network.<provider>.<input>.addresses.<name>`, inputless providers get
    `network.<provider>.addresses.<name>`. Resolved views use only `network.addresses` with the
-   shape `addresses.<type>.<name>` and framework metadata plus the `ip` payload. `src/lib.nix`
-   removes the `network` declaration before copying each cluster, machine, and VM, then adds the
-   resolved `network.addresses` view. The cluster view is built only from cluster declarations;
-   node views only from node declarations.
+   shape `addresses.<type>.<name>`, generated from `extensions.addressTypes`; each type
+   contributes its `resolvedOptions`, while the framework adds `provider`, `input`, `tags`, and
+   `intents`. `src/lib.nix` removes the `network` declaration before copying each cluster,
+   machine, and VM, then adds the resolved `network.addresses` view. The cluster view is built
+   only from cluster declarations; node views only from node declarations.
    **Decided by:** Implementation, approved Phase 1 plan
    **Date:** 2026-11-30
 
@@ -268,13 +287,18 @@ Record answers here before coding.
    `cidrMultipleCluster` and `dhcpCluster` cover inference errors; `duplicateAddressCluster`
    covers name uniqueness; `strictResolveCluster` covers strict resolve output;
    `providerModuleCluster` covers module injection only for declared inputs;
-   `providerPackageCluster` covers provider package output and the `addressProvider` index kind.
+   `providerPackageCluster` covers provider package output and the `addressProvider` index kind;
+   `addressTypeRegistry` covers the built-in `ip` registration and generated resolved schema;
+   `unregisteredAddressType` covers provider-type validation; `networkHelpers` covers the
+   `clusterlib.network.ip` and `clusterlib.network.cidr` helper surface.
    **Decided by:** Implementation, approved Phase 1 plan
    **Date:** 2026-11-30
 
 
 ### Tasks
 
+- [x] Add the `extensions.addressTypes` registry and built-in `ip` type.
+- [x] Generate the resolved `network.addresses` option tree from registered address types.
 - [x] Add the `extensions.addressProviders` registry and its package support.
 - [x] Add node and cluster `network` declaration options.
 - [x] Add declaration-free `network.addresses` views at node and cluster level, with no scope
@@ -289,7 +313,9 @@ Record answers here before coding.
 - [x] Implement `match` with networkd match options and `systemd.network.networks.<input>`.
 - [x] Copy provider node modules only into nodes that declare the provider.
 - [x] Extend package evaluation and package-index output for provider-root packages.
-- [x] Add focused tests for declarations, resolution, validation, and packages.
+- [x] Expose pure `ip` and `cidr` helpers through `clusterlib.network`.
+- [x] Comment the address-type registry, resolver, provider modules, CIDR/IP helpers, and tests.
+- [x] Add focused tests for declarations, resolution, validation, packages, address types, and helpers.
 - [x] Stop after the first implementation pass and report for directional review before
       running tests.
 - [x] Update only the docs required by accepted Phase 1 decisions.
@@ -306,8 +332,9 @@ Record answers here before coding.
 - No endpoint or name implementation exists yet.
 - `nix flake check` passes.
 
-**Status:** first implementation pass complete. Awaiting directional review before running
-the evaluation tests. `nix-instantiate --parse` passes for all touched Nix files.
+**Status:** address-type registry, `clusterlib.network` helper split, and comment pass complete.
+Awaiting directional review before running the evaluation tests. `nix-instantiate --parse`
+passes for all touched Nix files.
 
 ## Phase 2 — Alias and complex address providers
 

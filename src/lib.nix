@@ -9,6 +9,11 @@ let
   vmlib = import ./modules/vms/lib.nix { inherit lib; };
   addressResolver = import ./network/addresses.nix { inherit lib; };
 
+  # Public provider-author helpers. The full resolver stays private because its
+  # strictness and metadata assembly are framework policy.
+  networkIp = import ./network/ip.nix { inherit lib; };
+  networkCidr = import ./network/cidr.nix { inherit lib; };
+
   attrsets = lib.attrsets;
   lists = lib.lists;
   concatStringsSep = lib.concatStringsSep;
@@ -724,4 +729,9 @@ in
     machineType
     update
     ;
+
+  network = {
+    ip = networkIp;
+    cidr = networkCidr;
+  };
 }

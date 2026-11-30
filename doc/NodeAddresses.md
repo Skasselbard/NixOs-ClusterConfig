@@ -1,6 +1,7 @@
 # Node Addresses
 
-> **Status:** design draft. Addresses are not implemented yet. They are the backing model for
+> **Status:** design draft. Phase 1 node and cluster address declarations, the built-in `ip`
+> address type, and the basic providers are implemented. They are the backing model for
 > [service endpoints](ServiceEndpoints.md) and [names](NameProviders.md).
 
 An **address** is a named, evaluable IP address that belongs to a node or to a cluster. It is
@@ -352,7 +353,7 @@ clusterConfig.clusters.lab.machines.node1.network.addresses.ip.podman = {
 - `input` is the provider input: a device, bridge, VRRP
   instance, target address name, or node name.
 - `ipv4` and `ipv6` are the address payload; at least one is non-null. Their schema is defined
-  by the address type, not by the provider.
+  by the registered address type under `extensions.addressTypes`, not by the provider.
 - `provider`, `input`, `tags`, and `intents` are framework metadata assembled from the
   declaration. The provider supplies the payload.
 - `type` and `name` are not repeated: they are the path.
@@ -365,4 +366,4 @@ reads the same shape whether it came from an interface, a bridge, inference, or 
 - [Address Providers](AddressProviders.md) — how each address is produced.
 - [Service Endpoints](ServiceEndpoints.md) — the consumer side.
 - [Name Providers](NameProviders.md) — names for endpoints and runtime-addressed nodes.
-- [Decisions](Decisions.md) — D6, D10, D14, D17, D22, D26, D29, D30, D31, D34, D37.
+- [Decisions](Decisions.md) — D6, D10, D14, D17, D22, D26, D29, D30, D31, D34, D37, D38.

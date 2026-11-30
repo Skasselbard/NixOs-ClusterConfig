@@ -1,8 +1,8 @@
-{ lib, ... }:
+# Inputless provider for stable addresses that ClusterConfig must not configure.
+{ config, lib, clusterlib, ... }:
 
 let
-  addressTypes = import ../../options/addressTypes.nix { inherit lib; };
-  ip = import ../../network/ip.nix { inherit lib; };
+  ip = clusterlib.network.ip;
 in
 {
   config.extensions.addressProviders.known = {
@@ -10,7 +10,7 @@ in
 
     node = {
       inputOptions = null;
-      addressOptions = addressTypes.ipAddressOptions;
+      addressOptions = config.extensions.addressTypes.ip.declarationOptions;
 
       resolve =
         { providerConfig, ... }:
@@ -21,7 +21,7 @@ in
 
     cluster = {
       inputOptions = null;
-      addressOptions = addressTypes.ipAddressOptions;
+      addressOptions = config.extensions.addressTypes.ip.declarationOptions;
 
       resolve =
         { providerConfig, ... }:

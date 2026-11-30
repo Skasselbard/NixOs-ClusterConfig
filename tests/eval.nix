@@ -6,8 +6,6 @@
 }:
 let
   inherit (clusterLib) buildCluster filters;
-
-  addressTypes = import ../src/options/addressTypes.nix { inherit lib; };
   node = {
     system = "x86_64-linux";
     nixosModules = [
@@ -432,6 +430,7 @@ let
     modules = [ ../src/options/extensionOptions.nix ] ++ declarations;
   }).config.extensions);
   # ── address providers ──
+  # Shared node fixture with an evaluated static address for inference.
   addressNode = node // {
     nixosModules = node.nixosModules ++ [
       {
@@ -446,6 +445,7 @@ let
     ];
   };
 
+  # Covers interface, bridge, match, inference, known, and scope isolation.
   addressCluster = buildCluster {
     modules = [ modules.addressProviders.default ];
     domain = baseDomain // {
@@ -510,6 +510,7 @@ let
   addressClusterView = addressClusterConfig.clusters.lab;
   addressNodeView = addressClusterConfig.clusters.this.machines.this;
 
+  # IPv4 and IPv6 candidates for CIDR-prefix and index selection tests.
   cidrNode = node // {
     nixosModules = node.nixosModules ++ [
       {
@@ -609,12 +610,12 @@ let
   strictResolveCluster = buildCluster {
     modules = [
       modules.addressProviders.default
-      ({ ... }: {
+      ({ config, ... }: {
         extensions.addressProviders.broken = {
           type = "ip";
           node = {
             inputOptions = { };
-            addressOptions = addressTypes.ipAddressOptions;
+            addressOptions = config.extensions.addressTypes.ip.declarationOptions;
             resolve = _: {
               addresses.extra = {
                 ipv4 = {
@@ -642,12 +643,12 @@ let
   providerModuleCluster = buildCluster {
     modules = [
       modules.addressProviders.default
-      ({ lib, ... }: {
+      ({ lib, config, ... }: {
         extensions.addressProviders.demo = {
           type = "ip";
           node = {
             inputOptions = { };
-            addressOptions = addressTypes.ipAddressOptions;
+            addressOptions = config.extensions.addressTypes.ip.declarationOptions;
             modules =
               { providerConfig, input, ... }:
               [
@@ -698,6 +699,24 @@ let
             package =
               { clusterConfig }:
               pkgs.writeShellScriptBin "demo-check" "echo ${clusterConfig.clusters.this.name}";
+          };
+        };
+      })
+    ];
+    domain = baseDomain // {
+      clusters.lab.machines.node = node;
+    };
+  };
+
+  # A provider that names an address type nobody registered must fail.
+  unregisteredTypeCluster = buildCluster {
+    modules = [
+      modules.addressProviders.default
+      ({ ... }: {
+        extensions.addressProviders.bad = {
+          type = "not-registered";
+          node = {
+            inputOptions = { };
           };
         };
       })
@@ -965,5 +984,22 @@ in
       && builtins.any (
         entry: entry.attrPath == "lab.demo.check" && entry.kind == "addressProvider"
       ) providerPackageCluster.packageIndex.packages;
+    addressTypeRegistry =
+      addressCluster.extensions.addressTypes ? ip
+      && addressCluster.extensions.addressTypes.ip.resolvedOptions ? ipv4
+      && addressCluster.extensions.addressTypes.ip.resolvedOptions ? ipv6;
+    unregisteredAddressType = failed unregisteredTypeCluster.nixosConfigurations;
+    networkHelpers =
+      (clusterLib.network.ip.payload {
+        ipv4 = {
+          address = "10.0.0.7";
+          prefixLength = 24;
+        };
+      }).ipv4.address
+      == "10.0.0.7"
+      && clusterLib.network.cidr.contains
+        (clusterLib.network.cidr.parse "10.0.0.0/24")
+        "ipv4"
+        "10.0.0.7";
   };
 }

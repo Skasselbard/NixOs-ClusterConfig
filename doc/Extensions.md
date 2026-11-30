@@ -175,7 +175,34 @@ They receive generic index metadata until migrated. Nested package namespaces
 such as `certificates.generate` are supported. See
 [Package Tooling](Tooling.md) for the complete metadata and CLI contract.
 
-### 3. Address Providers (`extensions.addressProviders`)
+### 3. Address Types (`extensions.addressTypes`)
+
+Register a new address type. The type name is the key under
+`extensions.addressTypes` and the resolved path `network.addresses.<type>`. Built-in `ip` uses
+the same mechanism.
+
+An address type owns the resolved payload schema and its validation. It may also expose
+declaration options that providers of that type reuse when the user writes a literal payload.
+The framework owns the common metadata fields `provider`, `input`, `tags`, and `intents`.
+
+```nix
+{
+  config.extensions.addressTypes.ip = {
+    description = "IPv4 and IPv6 addresses.";
+    declarationOptions = { ... };  # optional provider-facing options
+    resolvedOptions = { ... };     # closed resolved payload
+    validate = { providerName, name, payload }: ...;
+  };
+}
+```
+
+Built-in address types are normal cluster-config modules under
+`clusterConfigModules.addressTypes`. `clusterConfigModules.addressTypes.default` contains
+`ip`, and `clusterConfigModules.addressProviders.default` imports that bundle. A deployment
+that imports an individual provider module must also import the address type module its
+`type` references.
+
+### 4. Address Providers (`extensions.addressProviders`)
 
 Register a new address provider. Built-in providers use the same mechanism; they are not a
 privileged registry. The provider name is both the key under
@@ -188,10 +215,11 @@ Built-in providers are normal cluster-config modules under
 `clusterConfigModules.default`; a deployment can omit the default module and import individual
 providers or replacement modules instead.
 
-A provider declares its address-backed endpoint `type`, node and/or cluster scopes, options,
-node modules, resolvers, and packages. Provider names must not collide with the framework
-namespaces `network.addresses`, `network.endpoints`, `network.names`, or
-`network.nameProviders`. See [Address Providers](AddressProviders.md#writing-an-address-provider).
+A provider declares its address `type`, node and/or cluster scopes, options, node modules,
+resolvers, and packages. `type` must reference a registered address type. Provider names must
+not collide with the framework namespaces `network.addresses`, `network.endpoints`,
+`network.names`, or `network.nameProviders`. See
+[Address Providers](AddressProviders.md#writing-an-address-provider).
 
 Provider `packages` live at the provider root and use the same package declaration contract as
 service packages. They are exposed under `<cluster>.<provider>.<package>` and indexed with kind
@@ -216,7 +244,7 @@ Provider declarations stay in `config.domain...network.<provider>`. They are not
 the resolved `clusterConfig...network` views. A provider's `node.modules` are copied into a
 node only when that node declares at least one input for the provider.
 
-### 4. Service Definitions (`extensions.clusterServices`)
+### 5. Service Definitions (`extensions.clusterServices`)
 
 Register new cluster services. See [Cluster Services](ClusterServices.md) for a detailed guide.
 Service definitions may also register endpoint catalogues under
@@ -237,7 +265,7 @@ A service becomes a name provider by setting
 }
 ```
 
-### 5. Endpoint Types (`extensions.endpointTypes`)
+### 6. Endpoint Types (`extensions.endpointTypes`)
 
 Register a new endpoint type. Built-in `ip`, `hostname`, and `unix` use the same mechanism.
 An endpoint type defines an `expose` schema, a `dependency` schema, and a resolver. See
@@ -273,7 +301,7 @@ the framework validates only its keys and creates empty entries for omitted node
 may return an optional `visibility` fallback; an explicit endpoint `intents.visibility` wins,
 and the framework uses `"cluster"` when neither is set.
 
-### 6. Name Types (`extensions.nameTypes`)
+### 7. Name Types (`extensions.nameTypes`)
 
 Register a name type. Built-in `dns` defines the flat type-specific fields of a DNS name entry. A
 name type defines only its type-specific resolved entry schema; entries are flat in
@@ -298,7 +326,7 @@ name type defines only its type-specific resolved entry schema; entries are flat
 }
 ```
 
-### 7. Transformations (`extensions.transformations`)
+### 8. Transformations (`extensions.transformations`)
 
 Add custom transformation functions that run at specific stages of the evaluation pipeline. Each transformation is a function `clusterConfig -> clusterConfig` rewriting the cluster config. For scenarios where the previous extension points are insufficient.
 
