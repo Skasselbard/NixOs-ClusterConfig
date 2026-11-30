@@ -183,10 +183,19 @@ privileged registry. The provider name is both the key under
 same provider name twice is an error. If a deployment omits a built-in module, another provider
 with the same name can replace it.
 
+Built-in providers are normal cluster-config modules under
+`clusterConfigModules.addressProviders`. The bundle is included in
+`clusterConfigModules.default`; a deployment can omit the default module and import individual
+providers or replacement modules instead.
+
 A provider declares its address-backed endpoint `type`, node and/or cluster scopes, options,
-node modules, and resolvers. Provider names must not collide with the framework namespaces
-`network.addresses`, `network.endpoints`, `network.names`, or `network.nameProviders`. See
-[Address Providers](AddressProviders.md#writing-an-address-provider).
+node modules, resolvers, and packages. Provider names must not collide with the framework
+namespaces `network.addresses`, `network.endpoints`, `network.names`, or
+`network.nameProviders`. See [Address Providers](AddressProviders.md#writing-an-address-provider).
+
+Provider `packages` live at the provider root and use the same package declaration contract as
+service packages. They are exposed under `<cluster>.<provider>.<package>` and indexed with kind
+`addressProvider`.
 
 ```nix
 {
@@ -194,9 +203,18 @@ node modules, and resolvers. Provider names must not collide with the framework 
     type = "ip";
     node = { ... };
     cluster = { ... };
+
+    packages.check = {
+      description = "Check my provider";
+      package = { clusterConfig }: pkgs.writeShellScriptBin "check" "...";
+    };
   };
 }
 ```
+
+Provider declarations stay in `config.domain...network.<provider>`. They are not copied into
+the resolved `clusterConfig...network` views. A provider's `node.modules` are copied into a
+node only when that node declares at least one input for the provider.
 
 ### 4. Service Definitions (`extensions.clusterServices`)
 
@@ -319,7 +337,10 @@ Many extension closures (packages, late config) receive a `{ clusterConfig }` ar
 - `clusterConfig.clusters.<name>.vms.<name>` — VM info (name, fqdn, ips, config, services, host, backend, etc.)
 - `clusterConfig.clusters.<name>.nodes.<name>` — unified node info — contains **both** machines and VMs
 - `clusterConfig.clusters.<name>.services.<name>` — service info with resolved selectors and roles
-- `clusterConfig.clusters.<name>.network.addresses.<type>.<name>` — resolved node and cluster addresses
+- `clusterConfig.clusters.<name>.network.addresses.<type>.<name>` — resolved cluster-scope addresses
+- `clusterConfig.clusters.<name>.machines.<name>.network.addresses.<type>.<name>` — resolved node-scope addresses for a machine
+- `clusterConfig.clusters.<name>.vms.<name>.network.addresses.<type>.<name>` — resolved node-scope addresses for a VM
+- `clusterConfig.clusters.<name>.nodes.<name>.network.addresses.<type>.<name>` — resolved node-scope addresses for either node kind
 - `clusterConfig.clusters.<name>.network.endpoints.<service>.<type>.<name>` — resolved endpoint catalogue
 - `clusterConfig.clusters.<name>.network.names.<nameType>.<fqdn>` — resolved name aggregate
 - `clusterConfig.clusters.<name>.network.nameProviders.<service>` — read-only name-provider view with filtered managed names
@@ -327,6 +348,11 @@ Many extension closures (packages, late config) receive a `{ clusterConfig }` ar
 - `clusterConfig.clusters.this.machines.this` — points to the current machine (in machine contexts)
 - `clusterConfig.clusters.this.vms.this` — points to the current VM (in VM contexts)
 - `clusterConfig.clusters.this.nodes.this` — points to the current node — works in **both** machine and VM contexts
+
+The `network` views are resolved-only. Provider declarations are not copied into
+`clusterConfig`; they remain under `config.domain...network.<provider>`. The cluster-level
+`network` view contains cluster-scope data only and never contains node configuration or
+node-scope addresses.
 
 The `this` pointers are automatically injected when the closure is evaluated for a specific node or cluster context.
 

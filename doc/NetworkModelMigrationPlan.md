@@ -1,0 +1,517 @@
+# Network Model Migration Plan
+
+> **Status:** temporary migration plan. Delete this file after Phase 5 is complete.
+>
+> **Scope:** migrate ClusterConfig from the legacy address model to the address,
+> endpoint, and name model described in `AddressProviders.md`, `NodeAddresses.md`,
+> `ServiceEndpoints.md`, `NameProviders.md`, and the relevant decisions in
+> `Decisions.md`. `ClusterNetworks.md` remains deferred and is not an implementation
+> phase.
+
+## Agent instructions
+
+AI agents implementing this plan must follow these rules:
+
+1. **Work on exactly one phase at a time.** Do not start the next phase until the
+   current phase's exit criteria are met and the result has been reported.
+2. **Respect the design docs.** The five linked documents and the accepted decisions
+   are the source of truth. This plan records sequencing and temporary implementation
+   decisions; it does not override the design docs.
+3. **Do not make conceptual changes without reporting back.** If the docs are
+   ambiguous, contradictory, or impossible to implement as written, stop and report:
+   - the exact conflict;
+   - the proposed resolution;
+   - which files and behaviour would change;
+   - whether the resolution is temporary or permanent.
+   Wait for approval, then record the answer in this plan before continuing.
+4. **Do not change existing framework behaviour without reporting back.** A behaviour
+   change is allowed without a separate approval only when it is explicitly listed as
+   a framework change in this migration plan. Anything else must be reported and
+   approved before implementation.
+5. **Stop after the first implementation pass of a phase and report for directional review before testing.**
+   Do not run the phase tests, fix failures, or expand scope until the review has happened.
+6. **Run the tests at every reviewed checkpoint.** At minimum, run `nix flake check` and the
+   focused tests added for the current phase. Do not proceed with known failures.
+7. **Do not silently migrate unrelated modules.** Phase 5 is the migration phase;
+   earlier phases must leave existing `serviceAddresses` consumers working unchanged.
+8. **Record answers to the questions in each phase before coding that phase.** The
+   question lists are gates, not optional notes.
+
+## Fixed decisions for this migration
+
+These decisions are already accepted:
+
+- User declarations and the resolved views are separate.
+- The resolved view contains cluster-level and node-level resolved data. The cluster view is
+  cluster-scope only and never contains node configuration or node-scope addresses. The node
+  view contains node-scope addresses for machines, VMs, and the unified `nodes` view.
+- Neither resolved view contains provider declaration subtrees. Provider declarations remain
+  under `config.domain...network.<provider>`.
+- The resolved addresses are type-grouped (`network.addresses.<type>.<name>`). Provider
+  information is carried inside each resolved address as `provider` and `input`; there is no
+  provider-keyed resolved view.
+- Only the framework creates the resolved view; read-onlyness is not enforced.
+- Resolution leaves user declarations untouched.
+- No `clusterNetwork` fields are reserved.
+- The `known` provider is included in Phase 1.
+- The `match` provider is included in Phase 1. It is a node-scope provider whose input is a
+  logical name and whose input options select a systemd-networkd interface by stable criteria
+  such as MAC address or path. It writes `systemd.network.networks.<input>` and requires
+  systemd-networkd; the name-based `interface` provider remains name-only and writes
+  `networking.interfaces.<input>`.
+- Built-in providers are normal cluster-config modules registered under
+  `clusterConfigModules`. The default module includes them, and a deployment can omit the
+  default module and import different provider modules instead.
+- A provider's node modules are copied into a node's `nixosModules` only when that node
+  declares at least one input for that provider.
+- Address-provider `packages` live at the provider root and follow the service package
+  contract.
+- Address resolution is strict: every declared address must be resolved exactly once, extra
+  names are errors, and payload fields are closed.
+- `concrete` is not part of the Phase 1 implementation. The existing docs remain unchanged
+  until the end of Phase 2, when we decide whether it can be removed or must be documented
+  more precisely.
+- `resolveAddress` returns the target provider's `resolve` result for the selected
+  address.
+- `ClusterNetworks.md` remains deferred.
+- Existing `serviceAddresses` behaviour remains in place until Phase 5.
+
+## Authorized framework changes
+
+The following framework changes are pre-approved by this plan and may be implemented
+without a separate conceptual approval, provided they stay within the phase scope and
+do not alter existing behaviour outside the new feature:
+
+- add `extensions.addressProviders`, `extensions.endpointTypes`, and
+  `extensions.nameTypes`;
+- add node and cluster `network` declaration paths;
+- add framework-produced `network.addresses`, `network.endpoints`, `network.names`,
+  and `network.nameProviders` views;
+- add address-provider `packages` evaluation and package-index integration;
+- add address resolution to `eval.clusterConfig` in Phase 1;
+- add endpoint resolution after service selection in Phase 3;
+- add name aggregation and provider filtering after endpoint resolution in Phase 4;
+- remove `serviceAddresses` and `clusterlib.ip.*` in Phase 5.
+
+Anything not listed here, or any change to existing framework behaviour caused by
+these additions, must be reported and approved first. In particular, changing
+selector/service-selection ordering, `buildCluster` phase semantics, or existing
+`clusterConfig` fields is not implied by this plan.
+
+## Recording answers
+
+For every question in every phase, keep the question and add an `Answer:` block with:
+
+```markdown
+**Answer:** ...
+**Decided by:** ...
+**Date:** ...
+```
+
+Do not delete unanswered questions. A phase is not ready to start until every question
+in that phase has an answer.
+
+## Phase 0 — Documentation alignment
+
+**Goal:** make the design docs and this plan agree with the accepted decisions before any
+implementation code is written. No source code changes in this phase.
+
+### Tasks
+
+- [x] Update `AddressProviders.md`, `NodeAddresses.md`, `Extensions.md`, `Decisions.md`,
+      `Readme.md`, and `GettingStarted.md` for the accepted decisions.
+- [x] Add the `match` provider to the design docs and the built-in catalogue.
+- [x] Document that cluster-level and node-level resolved views are declaration-free and
+      scope-isolated.
+- [x] Document that built-in providers are normal cluster-config modules included by default.
+- [x] Document provider node-module injection only for declared node inputs.
+- [x] Document provider-root `packages` and their flake/package-index path.
+- [x] Document strict address resolution and closed payloads.
+- [x] Keep the existing `concrete` wording and add the Phase 2 review task.
+- [x] Update this plan with the Phase 1 decisions and remaining implementation questions.
+- [x] Run Markdown link, anchor, fence, and trailing-whitespace checks.
+
+### Exit criteria
+
+- The docs do not contradict each other on resolved-view scope, `match`, `known`, provider
+  modules, packages, bridge writes, or strict resolution.
+- The `match` provider has a complete documented contract.
+- `concrete` is not changed in the design docs yet.
+- No source code has changed.
+- Documentation checks pass.
+
+**Status:** complete. Phase 1 may begin after review.
+
+## Phase 1 — Address provider framework and basic providers
+
+**Goal:** implement the address declaration model, framework resolution, and the
+basic providers `interface`, `bridge`, `inference`, `known`, and `match`. Do not implement
+`reference`, `nodeAddress`, or `keepalived` in this phase.
+
+### Decisions recorded
+
+1. `known` is included in Phase 1. It exercises inputless scopes and direct
+   `network.<provider>.addresses` declarations.
+2. Provider node modules are injected during a cluster transformation, before the first node
+   evaluation, using the same lazy current-stage `clusterConfig` convention as other
+   transformation hooks. They are copied only for nodes that declare at least one provider
+   input.
+3. The registry does not add `concrete`. Phase 1 providers are concrete and set `type`; the
+   alias-provider representation is decided in Phase 2. The docs keep their current
+   `concrete` wording until the Phase 2 review.
+4. Provider declarations remain in `config.domain`. The resolved cluster and node views are
+   declaration-free, type-grouped, and scope-isolated.
+5. The cluster resolved view contains only cluster-scope data. The node resolved view contains
+   only node-scope data and is exposed under machines, VMs, and the unified `nodes` view.
+6. The `ip` payload is `ipv4` and `ipv6`, each nullable, with at least one non-null. Every
+   non-null family requires `address` and `prefixLength`.
+7. The framework supplies `provider`, `input`, `tags`, and `intents`; providers supply only
+   type-defined payload. Payload keys are closed.
+8. Address names are unique across all providers, inputs, and types within one node or one
+   cluster. The framework validates declarations and resolved output.
+9. Resolution is strict: every declared address appears exactly once in `resolve`; missing,
+   extra, or unknown payload fields are errors.
+10. `interface` writes `networking.interfaces.<input>`. `bridge` writes
+    `networking.bridges.<input>.interfaces` and the bridge addresses. `match` writes
+    `systemd.network.networks.<input>` and requires systemd-networkd.
+11. Provider `packages` live at the provider root, use the service package contract, and are
+    exposed under `<cluster>.<provider>.<package>` with package-index kind `addressProvider`.
+12. The docs are updated in Phase 0. `known` and `match` are documented as Phase 1 providers.
+
+### Remaining implementation questions
+
+Record answers here before coding.
+
+1. Which new source module owns the address registry, generated option trees, and pure
+   resolution helpers, and which parts remain in `src/lib.nix` and `src/transformations.nix`?
+2. What exact `extensions.addressProviders.<name>` option types represent `node`, `cluster`,
+   `inputOptions`, `addressOptions`, `modules`, `resolve`, and `packages`, and how are reserved
+   option names such as `addresses`, `tags`, and `intents` rejected?
+3. What exact `network` option schema is shared by `src/options/options.nix` and
+   `src/options/nixosOptions.nix`, and how are provider-keyed declaration options omitted from
+   the resolved clusterConfig views?
+4. `match` supports `mac`, `permanentMac`, `path`, `driver`, `type`, and `kind` in Phase 1.
+   Record the exact validation and mapping to
+   `systemd.network.networks.<input>.matchConfig`, including how multiple criteria are handled.
+5. What merge policy applies to `interface`, `bridge`, and `match` writes: plain definitions
+   that NixOS merges, or `mkDefault` so user declarations override the provider?
+6. What is the exact `inference` DHCP-only detection when `useDHCP = null` and
+   `networking.useDHCP` is true, and which tests cover it?
+7. What focused tests and fixtures are required, and where do they live in `tests/eval.nix` or
+   a new test module?
+
+### Tasks
+
+- [ ] Add the `extensions.addressProviders` registry and its package support.
+- [ ] Add node and cluster `network` declaration options.
+- [ ] Add declaration-free `network.addresses` views at node and cluster level, with no scope
+      leakage.
+- [ ] Add built-in provider modules and register them under `clusterConfigModules`; include
+      them in the default module.
+- [ ] Implement `interface`.
+- [ ] Implement `bridge` with bridge-specific options and
+      `networking.bridges.<input>.interfaces`.
+- [ ] Implement `inference` with tested CIDR parsing and candidate selection.
+- [ ] Implement inputless `known`.
+- [ ] Implement `match` with networkd match options and `systemd.network.networks.<input>`.
+- [ ] Copy provider node modules only into nodes that declare the provider.
+- [ ] Extend package evaluation and package-index output for provider-root packages.
+- [ ] Add focused tests for declarations, resolution, validation, and packages.
+- [ ] Stop after the first implementation pass and report for directional review before
+      running tests.
+- [ ] Update only the docs required by accepted Phase 1 decisions.
+
+### Exit criteria
+
+- Address declarations work under machines, VMs, and clusters.
+- Resolved node and cluster address views are declaration-free, type-grouped, and scope-isolated.
+- `interface`, `bridge`, `inference`, `known`, and `match` produce correct resolved payloads.
+- Provider node modules appear only on nodes that declare the provider.
+- Address uniqueness, metadata assembly, inputless behaviour, and strict resolution are validated.
+- Address-provider packages are buildable and indexed.
+- Existing `serviceAddresses` behaviour is unchanged.
+- No endpoint or name implementation exists yet.
+- `nix flake check` passes.
+
+## Phase 2 — Alias and complex address providers
+
+**Goal:** complete the address-provider catalogue with `reference`, `nodeAddress`,
+and `keepalived`. Do not start endpoint work in this phase.
+
+### Questions to answer before coding
+
+Record an answer for each question in this section before making implementation
+changes.
+
+1. What exact value does `resolveAddress` return? The accepted decision says it
+   returns the target provider's `resolve` result for the requested address. State
+   whether that is the raw `addresses.<name>` entry or the whole
+   `{ addresses = { ... }; }` result, and show the alias-side copy operation.
+2. How is an alias provider identified without a `concrete` field? Confirm that only
+   the built-in `reference` and `nodeAddress` are supported in this migration and that
+   external alias providers are out of scope. At the end of this phase, decide whether
+   `concrete` can be removed from the docs or must be documented more precisely.
+3. How does `resolveAddress` locate the target provider and input in node and cluster
+   scope, and what exact errors are produced for a missing node, missing address, or
+   alias-of-alias target?
+4. What are the exact declaration/resolved shapes for `reference`? Confirm that it
+   copies only the target payload and adds its own `provider`, `input`, `tags`, and
+   `intents`.
+5. What are the exact declaration/resolved shapes for `nodeAddress`? Confirm that the
+   target must be a concrete named node address, that node and VM names share one
+   namespace, and that the resulting cluster address defaults to `"cluster"`
+   visibility.
+6. What is the complete `keepalived` node and cluster option schema? Include
+   `interface`, `priority`, `virtualRouterId`, `trackInterfaces`, `nopreempt`,
+   `authPass`, `advertInterval`, and all address options.
+7. How are keepalived priorities and virtual-router IDs assigned when omitted? Define
+   the sorting rule, valid VRRP range, collision handling, and whether IDs are scoped
+   per node, cluster, or virtual router.
+8. At which stage are keepalived participation modules added, how is the cluster VIP
+   resolved, and how is the node/cluster participation mismatch validated? Specify
+   the exact context passed to `node.modules` and `node.resolve`.
+9. What is the exact NixOS option shape written to
+   `services.keepalived.vrrpInstances.<input>` on participating nodes?
+10. Do alias and complex providers need `packages` support in this phase, or does the
+    Phase 1 package mechanism cover them without additional work?
+11. What final doc change is required for `concrete` after alias implementation? Remove it if
+    the implementation works without it; otherwise document its exact meaning and why it is
+    needed. Report the proposed wording before changing the docs.
+12. Which tests are required for aliases, `nodeAddress`, keepalived participation,
+    priorities, VRRP IDs, and missing/ambiguous targets?
+
+### Tasks
+
+- [ ] Implement `reference` using `resolveAddress`.
+- [ ] Implement `nodeAddress`.
+- [ ] Implement `keepalived` node participation and cluster VIP resolution.
+- [ ] Add keepalived NixOS module contribution.
+- [ ] Add alias/payload copy and one-level target validation.
+- [ ] Add focused address-provider tests.
+- [ ] Stop after the first implementation pass and report for directional review before testing.
+- [ ] Review `concrete`: remove it from the docs if unused, or document it precisely.
+- [ ] Update docs only for accepted Phase 2 decisions.
+
+### Exit criteria
+
+- The complete address-provider catalogue documented in `AddressProviders.md` is
+  implemented, except deliberately deferred extension points.
+- `reference` and `nodeAddress` copy payload only.
+- Alias chains and invalid alias targets fail with actionable errors.
+- Keepalived participation and VIP resolution are validated in both scopes.
+- No endpoint or name implementation exists yet.
+- `nix flake check` passes.
+
+## Phase 3 — Endpoints
+
+**Goal:** implement endpoint types, exposed endpoints, serving-node resolution,
+targets, bindings, and dependencies. Do not aggregate names into `network.names` or
+implement `names.provide` in this phase.
+
+### Questions to answer before coding
+
+Record an answer for each question in this section before making implementation
+changes.
+
+1. What is the exact `extensions.endpointTypes.<type>` schema? Define
+   `expose.options.registration`, `expose.options.declaration`,
+   `expose.options.shared`, `expose.resolve`, `dependency.options`, and
+   `dependency.external.options`, including merge and default rules.
+2. Where are the built-in `ip`, `hostname`, and `unix` endpoint types registered, and
+   how are duplicate type registrations detected?
+3. How are dynamic `exposes.<type>.<name>` service options generated from registered
+   endpoint types, and how are these combined with the service definitions in
+   `src/options/extensionOptions.nix`?
+4. What is the exact registration and cluster-declaration schema for `ip`,
+   `hostname`, and `unix`, including `required`, `description`, `servingRoles`,
+   `address`, `bind`, `hostname`, `aliases`, `path`, `protocol`, `scheme`, `port`,
+   `name`, and `intents.visibility`?
+5. At which pipeline step are endpoints resolved, and what `clusterConfig`/service
+   view does the resolver receive? Map this to concrete steps in
+   `src/default.nix` and `src/lib.nix`.
+6. How is `servingNodes` computed after service selection? Define role validation,
+   role union semantics, duplicate roles, service-selector requirements, disabled
+   endpoints, and required endpoints with no serving nodes.
+7. What is the exact resolver input/output contract for `servingNodes`/`nodeData`?
+   Specify how omitted nodes become `{ }`, which keys are valid, and how built-in
+   `bind` data is represented.
+8. What are the exact resolved target shapes for `ip`, `hostname`, `unix`, and
+   extension types? Define optional fields such as `node` and `name`, and state
+   whether `port = null` is valid.
+9. What are the exact `bind` semantics? Resolve the default for node address selectors,
+   the required bind for cluster address selectors, selector syntax, tag conjunction,
+   exactly-one-match validation, wildcard/loopback handling, and local visibility
+   constraints.
+10. How is per-endpoint `names` represented in this phase? Confirm that it is
+    type-defined per-name-type data and that `network.names` aggregation is deferred to
+    Phase 4.
+11. What is the exact shape of `network.endpoints` and
+    `services.<service>.endpoints.exposes`? Confirm whether they are the same value and
+    whether `requires`/`wants` are excluded from the public catalogue.
+12. What is the exact dependency schema for `requires` and `wants`? Define `types`,
+    internal bindings, external bindings, `service`, `endpoint`, flattened type
+    options, `null`, missing bindings, missing producer endpoints, and the
+    `source`/`endpoint`/`targets` envelope.
+13. What are the exact external `ip` binding rules for `name`, `address`, and `port`?
+    Confirm exactly-one-of validation and the resolved target shapes.
+14. How are extension endpoint types validated for `targets`, `names`, `nodeData`,
+    and optional `visibility` without allowing them to bypass common framework
+    invariants?
+15. Which docs need adjustment if the implementation reveals a gap in the endpoint
+    contract? Report conceptual changes before applying them.
+16. Which focused tests and fixtures are required for endpoint resolution, role
+    affinity, bind validation, dependency bindings, and extension types?
+
+### Tasks
+
+- [ ] Add `extensions.endpointTypes`.
+- [ ] Register built-in `ip`, `hostname`, and `unix`.
+- [ ] Add service endpoint registration and cluster endpoint declaration options.
+- [ ] Add serving-node computation and role validation.
+- [ ] Add endpoint resolution, `targets`, `nodeData`, per-endpoint `names`, and
+      effective visibility.
+- [ ] Add `network.endpoints` and resolved `services.<service>.endpoints.exposes`.
+- [ ] Add `requires`/`wants` bindings and dependency envelopes.
+- [ ] Add built-in target, bind, external-target, and local-visibility validation.
+- [ ] Add focused endpoint tests.
+- [ ] Stop after the first implementation pass and report for directional review before testing.
+- [ ] Update docs only for accepted Phase 3 decisions.
+
+### Exit criteria
+
+- Exposed endpoints resolve into `network.endpoints` and the service-local view.
+- `servingRoles` correctly controls serving nodes, node targets, and per-node bind
+  data for the built-in types.
+- `ip` address and bind selectors resolve exactly one value where required.
+- Dependency bindings resolve to the documented envelope.
+- Per-endpoint `names` are computed but `network.names` is not aggregated yet.
+- Existing services and `serviceAddresses` consumers remain unchanged.
+- `nix flake check` passes.
+
+## Phase 4 — Name provisioning
+
+**Goal:** add name types, aggregate endpoint names into `network.names`, and implement
+name-provider services and filters. Do not migrate production consumers in this
+phase.
+
+### Questions to answer before coding
+
+Record an answer for each question in this section before making implementation
+changes.
+
+1. What is the exact `extensions.nameTypes.<type>` schema, and how are built-in
+   `dns` options (`canonical`, `aliases`, `aliasOf`) represented?
+2. How does the framework add `managed` to endpoint name results and aggregate name
+   entries without allowing a name type or endpoint type to override it?
+3. What is the exact flat shape of an endpoint `names.<nameType>` result versus a
+   `network.names.<nameType>` aggregate entry, including `visibility`, `endpoints`,
+   and `addresses`?
+4. How is `network.names` built from resolved endpoints, and how do we avoid
+   accidental recursive forcing when aggregate entries contain full resolved endpoint
+   objects and endpoints contain name results?
+5. What exact `clusterConfig` value is passed to a `names.provide` filter? Confirm
+   whether it includes the current `network.names`, `network.nameProviders`, or only a
+   base view, and how self-reference is prevented or accepted.
+6. What is the exact `names.provide.<nameType>` registration schema, filter signature,
+   boolean validation, and `settings` value?
+7. How are unmanaged `hostname` entries represented, excluded from filtering, and
+   prevented from appearing in `network.nameProviders`?
+8. What is the exact `network.nameProviders.<service>` view? Include `service`,
+   `selectors`, `roles`, filtered `names`, and whether service user settings such as
+   `includeNodeNames` are flattened into the view.
+9. How are canonical names, aliases, standalone aliases, `aliases = []`, and
+   `canonical = false` aggregated, validated, and checked for collisions?
+10. How are DNS name validity, cluster suffix, empty suffix, and FQDN attribute names
+    validated?
+11. How is effective visibility computed for name entries, including explicit
+    endpoint visibility, `ip` target minimum, `hostname` fallback, and `unix` fallback
+    when no names are produced?
+12. When and where is the managed-name-without-provider warning emitted, and how do
+    unmanaged names avoid it?
+13. Which docs need adjustment if name filtering or aggregate semantics are not
+    implementable exactly as written? Report conceptual changes before applying them.
+14. Which focused tests and fixtures are required for name types, aggregation,
+    aliases, filtering, visibility, conflicts, and warnings?
+
+### Tasks
+
+- [ ] Add `extensions.nameTypes` with built-in `dns`.
+- [ ] Aggregate endpoint names into `network.names`.
+- [ ] Add managed and unmanaged name entries, visibility, endpoints, and addresses.
+- [ ] Add canonical-name and alias aggregation with collision validation.
+- [ ] Add `names.provide` to cluster service registrations.
+- [ ] Implement managed-only filter invocation and `network.nameProviders`.
+- [ ] Add the managed-name-without-provider warning.
+- [ ] Add focused name tests.
+- [ ] Stop after the first implementation pass and report for directional review before testing.
+- [ ] Update docs only for accepted Phase 4 decisions.
+
+### Exit criteria
+
+- `network.names` contains canonical names, aliases, and unmanaged entries.
+- Name providers receive only managed entries and generate filtered views.
+- Name aggregation does not mutate endpoint or declaration data and does not create
+  recursive forcing.
+- Visibility and conflict rules match the docs.
+- Production DNS, hosts, and other consumers are not migrated yet.
+- `nix flake check` passes.
+
+## Phase 5 — Migrate existing consumers and remove the legacy model
+
+**Goal:** move production services and examples to the new model, remove the legacy
+`serviceAddresses`/`clusterlib.ip.*` surface, and delete this migration plan.
+
+### Questions to answer before coding
+
+Record an answer for each question in this section before making implementation
+changes.
+
+1. What is the exact migration order for consumers: DNS/name providers, Vault,
+   Kubernetes/keepalived, examples, then option removal? State dependencies between
+   these migrations.
+2. Is there any temporary compatibility shim, or is every consumer migrated in one
+   change? The docs say there is no compatibility layer; confirm how that is enforced.
+3. How does the DNS service become a name provider using `network.names` and
+   `names.provide`, and which parts of `src/services/dns` are removed or rewritten?
+4. How is Vault migrated away from `serviceAddresses` to endpoints/targets?
+5. How are Kubernetes and its keepalived integration migrated away from their current
+   address handling?
+6. How are examples 05 and 06 migrated, and are other examples affected?
+7. When can `serviceAddresses` be removed from `src/options/options.nix` and
+   `src/options/nixosOptions.nix`, and when can `clusterlib.ip.*` be removed from
+   `src/lib.nix`?
+8. Which docs, examples, tests, and status lines must be updated when a consumer is
+   migrated? Include `NodeAddresses.md`, `AddressProviders.md`,
+   `ServiceEndpoints.md`, `NameProviders.md`, and `Decisions.md` as applicable.
+9. What checks prove no legacy consumer remains? Define searches for
+   `serviceAddresses`, `clusterlib.ip`, and old address helpers.
+10. What final validation proves the migration is complete enough to delete this
+    plan, and who confirms that deletion?
+
+### Tasks
+
+- [ ] Migrate DNS/name-provider services.
+- [ ] Migrate Vault.
+- [ ] Migrate Kubernetes and keepalived integration.
+- [ ] Migrate examples 05 and 06 and any other affected examples.
+- [ ] Remove `serviceAddresses` from source and NixOS options.
+- [ ] Remove `clusterlib.ip.*` after the last consumer is gone.
+- [ ] Remove temporary compatibility helpers, if any were approved.
+- [ ] Update permanent docs and status lines.
+- [ ] Run final searches for legacy consumers.
+- [ ] Stop after the first implementation pass and report for directional review before final validation.
+- [ ] Run final validation.
+- [ ] Delete `doc/NetworkModelMigrationPlan.md`.
+
+### Exit criteria
+
+- No production service or example uses `serviceAddresses` or `clusterlib.ip.*`.
+- DNS and name-provider services consume `network.names`/`names.provide`.
+- Vault consumes endpoint targets.
+- Kubernetes and keepalived use the new address/endpoint model.
+- All examples evaluate.
+- Permanent docs describe the implemented model without migration-only language.
+- `nix flake check` passes.
+- `git grep` finds no legacy consumer outside historical decision text.
+- The temporary migration plan has been deleted.
+

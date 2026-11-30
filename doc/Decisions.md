@@ -192,6 +192,8 @@ This document records design decisions that are not obvious from the code, in pa
 - `addresses`, `endpoints`, `names`, and `nameProviders` are framework-owned paths under `network`; a provider name colliding with one is rejected as a path collision, not a built-in reservation.
 - Alias providers inherit the target type and copy only its payload, never its `provider`, `input`, `tags`, or `intents`.
 - Services never fall back to `primary` implicitly.
+- The resolved cluster and node views are declaration-free and scope-isolated: the cluster view never contains node configuration or node-scope addresses, and neither view contains provider declaration subtrees.
+- Resolved addresses are type-grouped; provider information is carried inside each address as `provider` and `input`, not in a provider-keyed resolved view.
 
 ## D11: Endpoint targets are lists and selection never falls back
 
@@ -252,6 +254,7 @@ This document records design decisions that are not obvious from the code, in pa
 - Providers contribute only where declarations exist.
 - Provider-specific enablement remains possible without a framework flag.
 - A deployment can omit a built-in module and load a replacement provider with the same name; registering the same provider name twice is an error.
+- Built-in providers are normal cluster-config modules registered under `clusterConfigModules`; the default module includes them, and users can omit the default module and import the providers they want.
 
 ## D14: Addresses resolve from the current stage
 
@@ -705,6 +708,8 @@ Mixed local and non-local targets on one node are an error because one bind cann
 - `node.addressOptions` and `cluster.addressOptions` are separate.
 - `node.modules`, `node.resolve`, and `cluster.resolve` are optional; defaults are `[ ]`, `{ addresses = { }; }`, and `{ addresses = { }; }`.
 - `reference` and `nodeAddress` use `resolveAddress` and remain one level only.
+- `resolve` must return exactly the declared address names for the input; missing and extra names are errors.
+- `ip` payloads are closed: `ipv4` and `ipv6` are present, at least one is non-null, every non-null family has `address` and `prefixLength`, and unknown payload fields are errors.
 
 ## D35: Name types are extension types
 
@@ -757,3 +762,26 @@ Mixed local and non-local targets on one node are an error because one bind cann
 - `hostname` listener placement can be role-restricted, but its name remains global.
 - `network.names` is not partitioned by roles, and role membership is not an automatic name-provider filter.
 - `servingRoles` does not influence address providers; keepalived/VRRP participation remains independent (D18).
+
+## D37: Interface matching is a separate provider
+
+**Decision:** the `interface` provider remains name-based: its input is the kernel interface name and it writes `networking.interfaces.<input>`. Interface selection by MAC address, permanent MAC address, path, driver, type, or kind is a separate node-scope `match` provider. `match` takes a logical input name and match criteria, writes `systemd.network.networks.<input>`, and requires systemd-networkd. The actual matched kernel interface name is not known at evaluation time and is not part of the resolved object.
+
+**Context:** MAC addresses and hardware paths cannot be discovered at evaluation time; they must be user input. NixOS `networking.interfaces` is keyed by the kernel interface name and has no MAC/path selector. Those selectors belong to `systemd.network` `[Match]`.
+
+**Reasoning:**
+
+- A name-based provider and a match-based provider use different NixOS realizations and have different backend requirements.
+- Overloading `interface` would make its write target depend on which input form was used.
+- A separate provider keeps `interface` simple and backend-neutral while still supporting stable hardware identity.
+- The logical input name gives the match unit a stable address-provider name.
+
+**Consequences:**
+
+- `interface` is name-only and writes `networking.interfaces.<input>`.
+- `match` is node-scope and writes `systemd.network.networks.<input>`.
+- `match` requires systemd-networkd and does not silently enable it.
+- Match criteria are declaration-only and are never copied into the resolved payload.
+- The resolved `input` for `match` is the logical input name, not the matched kernel name.
+- A match that finds no interface is a runtime failure, not an evaluation error.
+- Do not configure the same interface through both `interface` and `match`.

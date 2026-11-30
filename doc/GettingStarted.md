@@ -55,7 +55,7 @@ Create a `flake.nix` that imports ClusterConfig and your machine configurations:
 
         # Load modules for deployment capabilities
         modules = [
-          clusterConfigFlake.clusterConfigModules.default  # home-manager + nixos-anywhere + colmena + vms
+          clusterConfigFlake.clusterConfigModules.default  # home-manager + nixos-anywhere + colmena + vms + address providers
           clusterConfigFlake.clusterConfigModules.simple-dns  # static DNS via /etc/hosts
         ];
 

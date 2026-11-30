@@ -7,4 +7,7 @@
 - **Selector performance:** selectors are evaluated repeatedly across nodes and transformations. A per-stage index could reduce work, but must preserve custom filters' inputs and evaluation timing. Profile before changing behavior. `filters.machineOption` does not evaluate whole node configurations, but it forces every node's initial configuration up to the queried path, which costs a few hundred milliseconds per node (measured roughly +20% on a full build of a three-node cluster). Prefer `filters.nodeOption` for data that is declared in the cluster config.
 - **Cluster snapshots:** the NixOS module view uses the initial pre-service configuration, so service-added IPs are not reflected in that view. Changing this has recursion and compatibility implications.
 - **Runtime-backed service names:** `hostname` endpoints are literal, externally managed, and aggregated as unmanaged names. A managed name for a service on DHCP/SLAAC nodes needs a DNS provider fed by DHCP/DDNS plus an association between endpoints and serving nodes; not designed yet (D28).
+- **Extended interface matching:** the `match` provider covers MAC, permanent MAC, path, driver,
+  type, and kind in the first version. Additional systemd `[Match]` criteria such as udev
+  properties and wireless SSID/BSSID can be added without changing the address model.
 - **Multiple deployment-host systems:** `packageSystem` currently selects one package platform per cluster build. Generating tools for multiple platforms needs a per-system extension API and compatibility tests.

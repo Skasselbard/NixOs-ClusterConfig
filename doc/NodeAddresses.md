@@ -32,7 +32,7 @@ runtime discovery are not addresses; they are handled by [names](NameProviders.m
 | declare a node address | cluster user | `machines.<n>.network.<provider>.<input>.addresses.<name>` or `vms.<n>.network.<provider>.<input>.addresses.<name>` | assign an address to a machine or VM |
 | declare a cluster address | cluster user | `clusters.<c>.network.<provider>.<input>.addresses.<name>` | define an address not owned by one node |
 | resolve | framework | from the current stage in `eval.clusterConfig` | build the provider-independent view |
-| consume | service implementations and tooling | `clusterConfig.clusters.<c>…network.addresses` | select addresses for endpoints |
+| consume | service implementations and tooling | `clusterConfig.clusters.<c>.network.addresses` for cluster scope; node paths under machines, VMs, or `nodes` for node scope | select addresses for endpoints |
 | realize | provider node modules | `networking.interfaces`, keepalived | configure the actual machine or VM |
 
 `<input>` is omitted for inputless providers such as `known`, which declare at
@@ -53,9 +53,9 @@ Every address is declared under a [provider](AddressProviders.md) and a name. Mo
 add an input level for configuration shared by several addresses.
 
 - **provider** — how the address is produced, for example `interface`, `bridge`, `inference`.
-- **input** — optional. What the provider works from: a device name, an interface, a VRRP
-  instance, or a node name. It is not always an interface and does not have to be declared, i.e.
-  `known` is inputless.
+- **input** — optional. What the provider works from: a device name, a logical match selector,
+  a bridge name, a VRRP instance, or a node name. It is not always an interface and does not have
+  to be declared, i.e. `known` is inputless.
 - **name** — the address name, unique within its node or cluster scope.
 
 
@@ -64,6 +64,15 @@ machines.node1.network = {
   # Assign 10.0.0.5/24 to the existing interface eth1.
   interface.eth1.addresses.kubeapi = {
     ipv4 = { address = "10.0.0.5"; prefixLength = 24; };
+  };
+
+  # Select the uplink by MAC when the kernel name is not stable.
+  # This writes a systemd-networkd match unit.
+  match.uplink = {
+    match.mac = "52:54:00:12:34:56";
+    addresses.primary = {
+      ipv4 = { address = "10.0.0.6"; prefixLength = 24; };
+    };
   };
 
   # Create bridge br0 from eth0 and give it two addresses.
@@ -139,7 +148,7 @@ built.
 
 | Provider | Address options |
 | --- | --- |
-| `interface`, `bridge`, `keepalived` | `ipv4`, `ipv6` |
+| `interface`, `bridge`, `match`, `keepalived` | `ipv4`, `ipv6` |
 | `known` | `ipv4`, `ipv6` |
 | `inference` | `family`, `cidr`, `index` |
 | `reference` | none |
@@ -257,6 +266,16 @@ evaluation is what endpoints and service modules consume; later stages may obser
 added to the configuration by later stages. See
 [D14](Decisions.md#d14-addresses-resolve-from-the-current-stage).
 
+The resolved cluster and node views are separate. Cluster-scope providers contribute only to
+`clusterConfig.clusters.<c>.network.addresses`; node-scope providers contribute only to the
+machine, VM, and unified `nodes` views. The cluster view never contains node configuration, and
+neither view contains provider declaration subtrees.
+
+Resolution is strict. For each declared provider input, `resolve` returns exactly the declared
+address names; missing and extra names are errors. For `ip`, the payload contains `ipv4` and
+`ipv6`, with at least one non-null; every non-null family has an `address` and `prefixLength`,
+and unknown payload fields are errors.
+
 Declaration order and attribute order are not semantic. Resolution is computed per cluster and
 reused within a stage; it is not re-derived per node or per package.
 
@@ -307,9 +326,13 @@ This section is for provider and service authors. Cluster users do not need it.
 
 | Question | Answer |
 | --- | --- |
-| What | a provider-independent resolved address object |
-| Where | node: `clusterConfig.clusters.<c>.machines.<n>.network.addresses.<type>.<name>` or `...vms.<n>...`; cluster: `clusterConfig.clusters.<c>.network.addresses.<type>.<name>` |
+| What | a provider-independent resolved address object; the resolved views contain no provider declarations |
+| Where | node: `clusterConfig.clusters.<c>.machines.<n>.network.addresses.<type>.<name>`, `...vms.<n>...`, or `...nodes.<n>...`; cluster: `clusterConfig.clusters.<c>.network.addresses.<type>.<name>` |
 | When | from the current stage during `eval.clusterConfig`; the first view after initial evaluation is used by endpoints, later views may include added configuration |
+
+The cluster-level and node-level views are independent. The cluster view never contains node
+configuration or node-scope addresses; the node views never contain cluster-scope addresses or
+endpoints. Provider declarations stay under `config.domain...network.<provider>`.
 
 The object is data, not a declaration: changing it does nothing.
 
@@ -342,4 +365,4 @@ reads the same shape whether it came from an interface, a bridge, inference, or 
 - [Address Providers](AddressProviders.md) — how each address is produced.
 - [Service Endpoints](ServiceEndpoints.md) — the consumer side.
 - [Name Providers](NameProviders.md) — names for endpoints and runtime-addressed nodes.
-- [Decisions](Decisions.md) — D6, D10, D14, D17, D22, D26, D29, D30, D31, D34.
+- [Decisions](Decisions.md) — D6, D10, D14, D17, D22, D26, D29, D30, D31, D34, D37.

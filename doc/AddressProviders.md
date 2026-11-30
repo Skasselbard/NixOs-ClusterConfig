@@ -35,6 +35,7 @@ Alias providers inherit the target type. Detailed sections follow.
 | Provider | Scopes | Input | Type | Produces |
 | --- | --- | --- | --- | --- |
 | `interface` | node | device name | `ip` | addresses on an existing interface |
+| `match` | node | logical name + match criteria | `ip` | addresses on a systemd-networkd matched interface |
 | `bridge` | node | bridge name | `ip` | bridge device and its addresses |
 | `inference` | node | interface | `ip` | one address adopted from the current configuration |
 | `known` | node, cluster | — | `ip` | address declared as existing; nothing configured |
@@ -47,14 +48,18 @@ other provider uses an input. Node scope includes both machines and VMs. See
 [Writing an address provider](#writing-an-address-provider) for the contract.
 
 Every provider in the table is an ordinary registration under
-`extensions.addressProviders`. The built-ins have no privileged registry and no reserved
-provider names of their own: a deployment can leave a built-in module out and load a different
-provider with the same name. Registering the same provider name twice is an error.
+`extensions.addressProviders`. Built-in providers are normal cluster-config modules registered
+under `clusterConfigModules`; `clusterConfigModules.addressProviders.default` includes them and
+`clusterConfigModules.default` includes that bundle. A deployment can omit the default module
+and import different provider modules instead. Registering the same provider name twice is an
+error.
 
 ## `interface`
 
 Configures addresses on an interface that already exists. Hardware interfaces do not need a
-declaration; the input is a device name, not a reference to another block.
+declaration; the input is a device name, not a reference to another block. Use [`match`](#match)
+when the interface must be selected by MAC address, path, driver, or another stable hardware
+property instead of a kernel name.
 
 ```nix
 machines.node1.network.interface.eth1 = {
@@ -71,6 +76,52 @@ machines.node1.network.interface.eth1 = {
 - **Resolved:** `provider = "interface"`, `input = "<input>"`.
 - **Validation:** at least one family payload; a prefix length is required with an address.
   Conflicting declarations on the same device are left to the NixOS module system.
+
+## `match`
+
+Configures addresses on an interface selected by stable match criteria instead of an
+evaluation-time device name. This is the MAC/path/driver alternative to `interface`.
+
+```nix
+machines.node1.network.match.uplink = {
+  match.mac = "52:54:00:12:34:56";
+
+  addresses.primary = {
+    ipv4 = { address = "10.0.0.5"; prefixLength = 24; };
+  };
+};
+```
+
+**Input:** a logical name, for example `uplink`. It is not an evaluation-time device name and
+does not have to match the kernel name.
+
+**Input options:** `match`, with at least one stable criterion. The first version supports:
+
+| Option | systemd `[Match]` key |
+| --- | --- |
+| `mac` | `MACAddress` |
+| `permanentMac` | `PermanentMACAddress` |
+| `path` | `Path` |
+| `driver` | `Driver` |
+| `type` | `Type` |
+| `kind` | `Kind` |
+
+Further systemd match criteria, such as udev properties or wireless SSID/BSSID, can be added
+without changing the address model.
+
+- **Address options:** the family payloads, `ipv4` and `ipv6`.
+- **Writes:** `systemd.network.networks.<input>.matchConfig` and the declared addresses under
+  `systemd.network.networks.<input>.addresses`.
+- **Requires:** systemd-networkd (`systemd.network.enable` or `networking.useNetworkd`). The
+  provider validates this; it does not silently switch the node's network backend.
+- **Resolved:** `provider = "match"`, `input = "<input>"`. The matched kernel interface name is
+  not known at evaluation time and is not part of the resolved object.
+- **Validation:** at least one match criterion; at least one family payload; a prefix length
+  with every address. The match is realized at runtime, so a criterion that matches no interface
+  is a runtime failure, not an evaluation error.
+- **Limits:** do not configure the same interface through both `interface` and `match`.
+  `interface` remains the simple name-based provider; `match` is for hardware identity that is
+  only available from user input.
 
 ## `bridge`
 
@@ -96,9 +147,10 @@ machines.node1.network.bridge.br0 = {
 };
 ```
 
-- **Input options:** `members`, the interfaces enslaved to the bridge, plus further device
-  options mirrored onto `networking.interfaces.<input>.bridge`.
-- **Writes:** the bridge device and the address entries of every nested address.
+- **Input options:** `members`, the interfaces enslaved to the bridge. Bridge options are
+  bridge-specific; there is no generic mirroring of device options.
+- **Writes:** `networking.bridges.<input>.interfaces = members` and the address entries of every
+  nested address under `networking.interfaces.<input>.ipv4.addresses` and the IPv6 equivalent.
 - **Resolved:** one address per nested name, with `provider = "bridge"` and
   `input = "<input>"`. Consumers see ordinary addresses.
 - **Later:** `bond`, `vlan`, and `tap` follow the same shape without becoming a new provider
@@ -306,17 +358,27 @@ Providers contribute at two points: node modules before the first evaluation, an
 entries when `eval.clusterConfig` builds the current stage view.
 
 1. **Provider node modules** — during cluster transformations, before the first node
-   evaluation. NixOS configuration is added to the machines and VMs that declare the provider,
-   so downstream phases all see it.
-2. **Address entries** — in `eval.clusterConfig`, from the current stage configuration. Node
-   and cluster addresses are added to the `clusterConfig` view consumed by service modules.
-   Later stages may observe addresses added by later stages.
+   evaluation. A provider's `node.modules` are copied into a node's `nixosModules` only when
+   that node declares at least one input for the provider; a provider with no node declaration
+   contributes no node modules. Downstream phases all see the modules.
+2. **Address entries** — in `eval.clusterConfig`, from the current stage configuration.
+   Node-scope providers contribute only to the node resolved view under
+   `clusterConfig.clusters.<c>.machines.<n>.network.addresses`, `...vms.<n>...`, and
+   `...nodes.<n>...`. Cluster-scope providers contribute only to
+   `clusterConfig.clusters.<c>.network.addresses`. The cluster view never contains node
+   configuration or node-scope addresses. Neither resolved view contains provider declaration
+   subtrees. Later stages may observe addresses added by later stages.
 
 `resolve` runs once per declared provider input and receives the whole provider root plus the
 current `input`. Resolvers must not read `clusterConfig.network.addresses`, because that would
 make address resolution depend on its own output. `reference` and `nodeAddress` use
 `resolveAddress` for their target, which resolves only concrete providers and therefore keeps
 the graph one level deep.
+
+Resolution is strict. For each declared input, `resolve` must return exactly the declared
+address names: missing names, extra names, and unknown payload fields are errors. For `ip`, the
+payload contains `ipv4` and `ipv6`, with at least one non-null; every non-null family requires
+`address` and `prefixLength`.
 
 ## Writing an address provider
 
@@ -369,12 +431,20 @@ config.extensions.addressProviders.keepalived = {
 | `cluster.inputOptions` | options for one cluster input; default `{ }`; `null` makes cluster scope inputless |
 | `node.addressOptions` | options specific to one node address leaf; default `{ }` |
 | `cluster.addressOptions` | options specific to one cluster address leaf; default `{ }` |
-| `node.modules` | NixOS modules for machines and VMs that declare the provider; optional, default `[ ]` |
+| `node.modules` | NixOS modules for machines and VMs that declare the provider; optional, default `[ ]`; copied only for declared node inputs |
 | `node.resolve` | node address entries; optional, default `{ addresses = { }; }` |
 | `cluster.resolve` | cluster address entries; optional, default `{ addresses = { }; }` |
+| `packages` | provider-root package declarations, same shape as service packages |
 
 At least one of `node` or `cluster` is required. `type` is required for concrete providers.
 `reference` and `nodeAddress` are alias providers with no fixed type.
+
+Provider `packages` live at the provider root and use the same declaration contract as service
+packages: `description`, `longDescription`, `action`, `destructive`, and a
+`package = { clusterConfig }: drv` closure. They are exposed as
+`packages.<system>.<cluster>.<provider>.<package>` and indexed with kind `addressProvider`.
+A provider package path that collides with a cluster, service, machine, or VM package path is
+an error.
 
 `resolve` runs **once per declared provider input**, not once per address. `providerConfig` is
 the complete `network.<provider>` root containing all inputs, options, and `addresses`.
@@ -418,11 +488,15 @@ resolved object has two layers:
 - framework metadata: `provider`, `input`, `tags`, and `intents`;
 - address payload: type-defined resolved fields, currently `ipv4` and `ipv6`.
 
+`providerConfig` passed to a provider callback is the complete declaration root; it is not a
+`clusterConfig` view. The resolved cluster and node views contain no provider declaration
+subtrees.
+
 `type` and `name` are path coordinates, not object fields. A concrete provider supplies the
 payload; the framework supplies metadata from the declaration. `ipv4` and `ipv6` are declared
 through provider options, but in the resolved view they are the `ip` address payload. Provider
-options such as `inference.family`, `cidr`, and `index` are not resolved payload and are never
-copied by an alias.
+options such as `inference.family`, `cidr`, `index`, and `match.*` are not resolved payload and
+are never copied by an alias.
 
 An alias inherits the target’s `type` and copies only the target’s payload. It never copies
 the target’s `provider`, `input`, `tags`, or `intents`; those come from the alias declaration.
@@ -471,4 +545,4 @@ Address providers stop at evaluable addresses. Naming is a separate concern:
 - [Node Addresses](NodeAddresses.md) — the declaration and resolved shapes.
 - [Service Endpoints](ServiceEndpoints.md) — the consumer side.
 - [Name Providers](NameProviders.md) — names for endpoints and runtime-addressed nodes.
-- [Decisions](Decisions.md) — D7, D10, D13–D18, D22, D26, D30, D34.
+- [Decisions](Decisions.md) — D7, D10, D13–D18, D22, D26, D30, D34, D37.
