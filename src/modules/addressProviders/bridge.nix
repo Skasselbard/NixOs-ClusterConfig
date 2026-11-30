@@ -24,7 +24,7 @@ in
         [
           {
             networking.bridges.${input}.interfaces = providerConfig.${input}.members;
-            networking.interfaces.${input} = ip.nixosInterface providerConfig.${input}.addresses;
+            networking.interfaces.${input} = ip.nixosInterfaceAddresses providerConfig.${input}.addresses;
           }
         ];
 

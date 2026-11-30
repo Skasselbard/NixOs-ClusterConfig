@@ -20,6 +20,108 @@ let
       host = clusterlib.get.vmHost vm.host config;
     }) clusters.${clusterName}.vms
   ) clusterNames;
+
+  # Address registries are validated after evaluation because their names are
+  # config values. Reading them while declaring the extension options would
+  # create a config -> option-type -> config cycle.
+  reservedProviderNames = [
+    "addresses"
+    "endpoints"
+    "names"
+    "nameProviders"
+  ];
+
+  reservedAddressOptionNames = [
+    "addresses"
+    "tags"
+    "intents"
+  ];
+
+  reservedResolvedAddressNames = [
+    "provider"
+    "input"
+    "tags"
+    "intents"
+  ];
+
+  addressProviders = config.extensions.addressProviders;
+  addressProviderNames = builtins.attrNames addressProviders;
+  addressTypes = config.extensions.addressTypes;
+  addressTypeNames = builtins.attrNames addressTypes;
+
+  hasReservedAddressOption =
+    options:
+    lib.any (name: builtins.elem name reservedAddressOptionNames) (
+      builtins.attrNames (if builtins.isAttrs options then options else { })
+    );
+
+  scopeReservedConflict =
+    provider: scope:
+    let
+      branch = provider.${scope} or null;
+    in
+    branch != null
+    && (
+      hasReservedAddressOption branch.addressOptions
+      || (
+        branch.inputOptions != null
+        && builtins.elem "addresses" (builtins.attrNames branch.inputOptions)
+      )
+    );
+
+  resolvedAddressOptionConflict =
+    addressType:
+    lib.any (
+      name: builtins.elem name reservedResolvedAddressNames
+    ) (builtins.attrNames (addressType.resolvedOptions or { }));
+
+  addressRegistryChecks =
+    lib.concatMap (
+      providerName:
+      let
+        provider = addressProviders.${providerName};
+      in
+      [
+        (
+          if builtins.elem providerName reservedProviderNames then
+            throw "clusterConfig: address provider name '${providerName}' collides with the framework network namespaces: ${
+              lib.concatStringsSep ", " reservedProviderNames
+            }"
+          else
+            true
+        )
+        (
+          if (provider.node or null) == null && (provider.cluster or null) == null then
+            throw "clusterConfig: address provider '${providerName}' must declare a node and/or cluster scope"
+          else
+            true
+        )
+        (
+          if
+            provider.type != null
+            && !(builtins.hasAttr provider.type addressTypes)
+          then
+            throw "clusterConfig: address provider '${providerName}' uses unregistered address type '${provider.type}'. Registered address types: ${
+              lib.concatStringsSep ", " addressTypeNames
+            }"
+          else
+            true
+        )
+        (
+          if scopeReservedConflict provider "node" || scopeReservedConflict provider "cluster" then
+            throw "clusterConfig: address provider '${providerName}' options must not redeclare the framework fields addresses, tags, or intents"
+          else
+            true
+        )
+      ]
+    ) addressProviderNames
+    ++ map (
+      addressTypeName:
+      if resolvedAddressOptionConflict addressTypes.${addressTypeName} then
+        throw "clusterConfig: address type '${addressTypeName}' must not redeclare the framework fields provider, input, tags, or intents"
+      else
+        true
+    ) addressTypeNames;
   checkName =
     kind: name:
     if name == "this" || builtins.match "[A-Za-z0-9_][A-Za-z0-9_-]*" name == null then
@@ -114,4 +216,4 @@ let
         "vms"
       ];
 in
-builtins.deepSeq (checks ++ scopeConflicts ++ metadataChecks) config
+builtins.deepSeq (checks ++ scopeConflicts ++ metadataChecks ++ addressRegistryChecks) config

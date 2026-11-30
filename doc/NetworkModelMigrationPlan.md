@@ -282,7 +282,8 @@ Record answers here before coding.
    a new test module?
 
    **Answer:** Tests remain in `tests/eval.nix` as focused fixtures: `addressCluster` covers
-   interface, bridge, match, inference, known, metadata, and declaration-free scope isolation;
+   machine and VM declarations plus interface, bridge, match, inference, known, metadata,
+   and declaration-free scope isolation;
    `cidrCluster` covers `/20`, `/56`, host-form input, `/0`, `/32`, and `/127`;
    `cidrMultipleCluster` and `dhcpCluster` cover inference errors; `duplicateAddressCluster`
    covers name uniqueness; `strictResolveCluster` covers strict resolve output;
@@ -332,9 +333,13 @@ Record answers here before coding.
 - No endpoint or name implementation exists yet.
 - `nix flake check` passes.
 
-**Status:** address-type registry, `clusterlib.network` helper split, and comment pass complete.
-Awaiting directional review before running the evaluation tests. `nix-instantiate --parse`
-passes for all touched Nix files.
+**Status:** Phase 1 complete. `nix flake check` and the `tests/eval.nix` evaluation
+suite pass. The first test run found three implementation issues, now fixed: registry
+validation belongs in `src/validation.nix` because this `evalModules` schema has no
+`assertions` option; interface, bridge, and match must write all named addresses for an
+input through plural helpers; and failure fixtures force the node address view instead
+of deep-forcing the whole NixOS configuration, which otherwise walks derivations and the
+recursive cluster view before reaching the address error.
 
 ## Phase 2 — Alias and complex address providers
 

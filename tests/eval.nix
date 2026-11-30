@@ -501,14 +501,33 @@ let
             };
           };
         };
+
+        vms.vm = addressNode // {
+          host = "node.lab.example.com";
+          network.interface.eth2.addresses.vmApi = {
+            ipv4 = {
+              address = "10.0.0.30";
+              prefixLength = 24;
+            };
+          };
+        };
       };
     };
   };
 
   addressConfig = addressCluster.nixosConfigurations.lab-node.config;
+  addressVmConfig = addressCluster.nixosConfigurations.lab-vm.config;
   addressClusterConfig = addressConfig.clusterConfig;
   addressClusterView = addressClusterConfig.clusters.lab;
   addressNodeView = addressClusterConfig.clusters.this.machines.this;
+
+  # Failure fixtures assert the address resolver/validation error. Deep-forcing
+  # a whole NixOS configuration also walks derivations and the recursive cluster
+  # view, which can overflow the evaluator stack before reaching the address
+  # error, so force the node address view instead.
+  failedAddress =
+    cluster:
+    failed cluster.nixosConfigurations.lab-node.config.clusterConfig.clusters.this.machines.this.network.addresses;
 
   # IPv4 and IPv6 candidates for CIDR-prefix and index selection tests.
   cidrNode = node // {
@@ -951,10 +970,14 @@ in
       && addressNodeView.network.addresses.ip.primary.provider == "match"
       && addressNodeView.network.addresses.ip.external.provider == "known"
       && addressNodeView.network.addresses.ip.external.input == null
-      && addressNodeView.network.addresses.ip.inferred.ipv4.address == "10.0.0.7";
+      && addressNodeView.network.addresses.ip.inferred.ipv4.address == "10.0.0.7"
+      && addressClusterConfig.clusters.lab.vms.vm.network.addresses.ip.vmApi.provider == "interface"
+      && addressClusterConfig.clusters.lab.vms.vm.network.addresses.ip.vmApi.input == "eth2"
+      && addressClusterConfig.clusters.lab.vms.vm.network.addresses.ip.vmApi.ipv4.address == "10.0.0.30";
     addressViewsDeclarationFree =
       builtins.attrNames addressClusterView.network == [ "addresses" ]
       && builtins.attrNames addressNodeView.network == [ "addresses" ]
+      && builtins.attrNames addressClusterConfig.clusters.lab.vms.vm.network == [ "addresses" ]
       && !(addressClusterView.network ? interface)
       && !(addressNodeView.network ? interface);
     addressWrites =
@@ -964,7 +987,8 @@ in
       && addressConfig.systemd.network.networks.uplink.matchConfig.MACAddress == "52:54:00:12:34:56"
       && addressConfig.systemd.network.networks.uplink.addresses == [
         { Address = "10.0.0.6/24"; }
-      ];
+      ]
+      && (builtins.head addressVmConfig.networking.interfaces.eth2.ipv4.addresses).address == "10.0.0.30";
     cidrInference =
       cidrView.within20.ipv4.address == "10.0.5.7"
       && cidrView.hostform.ipv4.address == "10.0.5.7"
@@ -972,10 +996,10 @@ in
       && cidrView.zeroIndex.ipv4.address == "10.0.5.7"
       && cidrView.prefix32.ipv4.address == "10.0.5.7"
       && cidrView.prefix127.ipv6.address == "fd00:1234::5";
-    cidrMultiple = failed cidrMultipleCluster.nixosConfigurations;
-    cidrDhcpOnly = failed dhcpCluster.nixosConfigurations;
-    duplicateAddress = failed duplicateAddressCluster.nixosConfigurations;
-    strictAddressResolution = failed strictResolveCluster.nixosConfigurations;
+    cidrMultiple = failedAddress cidrMultipleCluster;
+    cidrDhcpOnly = failedAddress dhcpCluster;
+    duplicateAddress = failedAddress duplicateAddressCluster;
+    strictAddressResolution = failedAddress strictResolveCluster;
     providerModulesOnlyDeclared =
       providerModuleCluster.nixosConfigurations.lab-first.config.environment.etc ? "demo-eth0"
       && !(providerModuleCluster.nixosConfigurations.lab-second.config.environment.etc ? "demo-eth0");
@@ -997,6 +1021,36 @@ in
         };
       }).ipv4.address
       == "10.0.0.7"
+      && (clusterLib.network.ip.nixosInterfaceAddresses {
+        first.ipv4 = {
+          address = "10.0.0.7";
+          prefixLength = 24;
+        };
+        second.ipv6 = {
+          address = "fd00::7";
+          prefixLength = 64;
+        };
+      }).ipv4.addresses
+      == [
+        {
+          address = "10.0.0.7";
+          prefixLength = 24;
+        }
+      ]
+      && clusterLib.network.ip.networkdAddresses {
+        first.ipv4 = {
+          address = "10.0.0.7";
+          prefixLength = 24;
+        };
+        second.ipv6 = {
+          address = "fd00::7";
+          prefixLength = 64;
+        };
+      }
+      == [
+        { Address = "10.0.0.7/24"; }
+        { Address = "fd00::7/64"; }
+      ]
       && clusterLib.network.cidr.contains
         (clusterLib.network.cidr.parse "10.0.0.0/24")
         "ipv4"

@@ -19,7 +19,7 @@ in
         { providerConfig, input, ... }:
         [
           {
-            networking.interfaces.${input} = ip.nixosInterface providerConfig.${input}.addresses;
+            networking.interfaces.${input} = ip.nixosInterfaceAddresses providerConfig.${input}.addresses;
           }
         ];
 
