@@ -31,6 +31,8 @@ let
 
   vmType = import ../modules/vms/options.nix { inherit lib clusterlib config flakeInputs; };
 
+  networkOptions = import ./networkOptions.nix { inherit lib config; };
+
   domainType = {
     suffix = domainDefinitionType;
     clusters = mkOption {
@@ -42,6 +44,17 @@ let
 
   clusterType = {
     options = config.extensions.cluster.options // {
+      network = mkOption {
+        description = ''
+          Cluster-scope network declarations. Each address provider contributes
+          its own option tree under network.<provider>.
+        '';
+        type = submodule {
+          options = networkOptions.networkOptionsForScope "cluster";
+        };
+        default = { };
+      };
+
       users = mkOption {
         description = "A list of users deployed on the cluster nodes.";
         type = attrsOf (submodule userType);
@@ -122,6 +135,17 @@ let
   };
 
   machineType.options = config.extensions.nodes.options // {
+
+    network = mkOption {
+      description = ''
+        Node-scope network declarations. Each address provider contributes its
+        own option tree under network.<provider>.
+      '';
+      type = submodule {
+        options = networkOptions.networkOptionsForScope "node";
+      };
+      default = { };
+    };
 
     system = mkOption {
       description = "System architecture for this VM (e.g. x86_64-linux).";

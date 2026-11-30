@@ -7,6 +7,7 @@ let
   # imports
   filters = import ./filters.nix { inherit lib; };
   vmlib = import ./modules/vms/lib.nix { inherit lib; };
+  addressResolver = import ./network/addresses.nix { inherit lib; };
 
   attrsets = lib.attrsets;
   lists = lib.lists;
@@ -211,6 +212,24 @@ let
         };
       };
 
+    # Add a package that can be build with `nix build #clusterName.providerName.attrName` or run with `nix run #clusterName.providerName.attrName`
+    # updatePackageFn =  clusterName -> {attrName = derivation;}
+    providerPackages =
+      config: providerName: updatePackageFn:
+      attrsets.recursiveUpdate config {
+
+        packages = {
+          ${config.packageSystem} = forEachAttrIn config.domain.clusters (
+              clusterName: _clusterDefinition:
+
+              {
+                "${providerName}" = (updatePackageFn clusterName);
+              }
+
+            );
+        };
+      };
+
     # Add a package that can be build with `nix build #clusterName.attrName` or run with `nix run #clusterName.attrName`
     #
     # updatePackageFn =  clusterName -> {attrName = derivation;}
@@ -280,15 +299,31 @@ let
             clusters.this = clusterConfigBase.clusters."${clusterName}";
           };
 
-          clusterConfigBase = {
+          clusterConfigBase = rec {
             suffix = config.domain.suffix;
             clusters = forEachAttrIn config.domain.clusters (
               clusterName: clusterDefinition:
 
+              let
+                currentClusterConfig = clusterConfigBase // {
+                  clusters = clusterConfigBase.clusters // {
+                    this = clusterConfigBase.clusters.${clusterName};
+                  };
+                };
+              in
               rec {
 
                 fqdn = "${clusterName}.${config.domain.suffix}";
                 name = "${clusterName}";
+
+                network = {
+                  addresses = addressResolver.resolveScope {
+                    inherit config clusterName;
+                    clusterConfig = currentClusterConfig;
+                    scope = "cluster";
+                    network = clusterDefinition.network or { };
+                  };
+                };
 
                 # users TODO: add users?
 
@@ -331,9 +366,20 @@ let
                       serviceAddresses = lists.forEach machineDefinition.serviceAddresses (entry: entry.tag);
                       services = lib.attrNames machineDefinition.services;
                       config = machineDefinition.nixosConfiguration.config;
+                      network = {
+                        addresses = addressResolver.resolveScope {
+                          inherit config clusterName;
+                          clusterConfig = currentClusterConfig;
+                          scope = "node";
+                          nodeName = machineName;
+                          nodeConfig = machineDefinition.nixosConfiguration.config;
+                          network = machineDefinition.network or { };
+                        };
+                      };
                     }
                     (
                       removeAttrs machineDefinition [
+                        "network"
                         "nixosConfiguration"
                         "nixosModules"
                         "services"
@@ -354,10 +400,21 @@ let
                       serviceAddresses = lists.forEach vmDefinition.serviceAddresses (entry: entry.tag);
                       services = lib.attrNames vmDefinition.services;
                       config = vmDefinition.nixosConfiguration.config;
+                      network = {
+                        addresses = addressResolver.resolveScope {
+                          inherit config clusterName;
+                          clusterConfig = currentClusterConfig;
+                          scope = "node";
+                          nodeName = vmName;
+                          nodeConfig = vmDefinition.nixosConfiguration.config;
+                          network = vmDefinition.network or { };
+                        };
+                      };
                     }
                     (
                       removeAttrs vmDefinition [
                         "backend"
+                        "network"
                         "nixosConfiguration"
                         "nixosModules"
                         "services"
@@ -372,6 +429,7 @@ let
               }
               // (removeAttrs clusterDefinition [
                 "machines"
+                "network"
                 "services"
                 "users"
                 "vms"

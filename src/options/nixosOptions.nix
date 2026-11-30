@@ -21,6 +21,8 @@ let
   forEachAttrIn = clusterlib.forEachAttrIn;
   listToAttrs = builtins.listToAttrs;
 
+  addressTypes = import ./addressTypes.nix { inherit lib; };
+
   clusterType.options = config.extensions.cluster.options // {
     fqdn = mkOption {
       description = "The fully qualified domain name of the cluster.";
@@ -34,6 +36,20 @@ let
       type = str;
       example = "example";
       default = "";
+    };
+
+    network = mkOption {
+      description = "The resolved cluster-scope network view.";
+      type = submodule {
+        options = {
+          addresses = mkOption {
+            description = "Cluster-scope addresses grouped by address type.";
+            type = addressTypes.resolvedAddressesType;
+            default = { };
+          };
+        };
+      };
+      default = { };
     };
 
     machines = mkOption {
@@ -225,6 +241,20 @@ let
       example = {
         tier = "edge";
       };
+    };
+
+    network = mkOption {
+      description = "The resolved node-scope network view.";
+      type = submodule {
+        options = {
+          addresses = mkOption {
+            description = "Node-scope addresses grouped by address type.";
+            type = addressTypes.resolvedAddressesType;
+            default = { };
+          };
+        };
+      };
+      default = { };
     };
 
   };

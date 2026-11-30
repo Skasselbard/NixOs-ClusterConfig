@@ -103,9 +103,30 @@
 
       clusterConfigModules = {
 
+        # Built-in address providers. Import individual providers or replace
+        # this bundle when a deployment needs a different provider catalogue.
+        addressProviders = {
+          default = {
+            imports = [
+              self.clusterConfigModules.addressProviders.interface
+              self.clusterConfigModules.addressProviders.match
+              self.clusterConfigModules.addressProviders.bridge
+              self.clusterConfigModules.addressProviders.inference
+              self.clusterConfigModules.addressProviders.known
+            ];
+          };
+
+          interface.imports = [ "${self}/src/modules/addressProviders/interface.nix" ];
+          match.imports = [ "${self}/src/modules/addressProviders/match.nix" ];
+          bridge.imports = [ "${self}/src/modules/addressProviders/bridge.nix" ];
+          inference.imports = [ "${self}/src/modules/addressProviders/inference.nix" ];
+          known.imports = [ "${self}/src/modules/addressProviders/known.nix" ];
+        };
+
         # Imports a selection of useful deployment modules
         default = {
           imports = [
+            self.clusterConfigModules.addressProviders.default
             self.clusterConfigModules.home-manager
             self.clusterConfigModules.nixos-anywhere
             self.clusterConfigModules.colmena

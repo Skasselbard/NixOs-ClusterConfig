@@ -9,6 +9,8 @@ let # imports
   attrsets = lib.attrsets;
   mkDefault = lib.mkDefault;
 
+  providerModules = import ./network/providerModules.nix { inherit lib clusterlib; };
+
   # helperFunctions
 
   # Detect if a value looks like a function expecting clusterConfig.
@@ -287,7 +289,20 @@ let # imports
             ];
             packages = config.extensions.clusterServices.${serviceName}.packages;
           }
-        ) (builtins.attrNames config.extensions.clusterServices);
+        ) (builtins.attrNames config.extensions.clusterServices)
+        ++ lib.concatMap (
+          providerName:
+          entriesFor {
+            kind = "addressProvider";
+            inherit clusterName;
+            group = providerName;
+            baseSegments = [
+              clusterName
+              providerName
+            ];
+            packages = config.extensions.addressProviders.${providerName}.packages;
+          }
+        ) (builtins.attrNames config.extensions.addressProviders);
 
       declaredEntries = lib.concatMap clusterEntries (builtins.attrNames config.domain.clusters);
       declaredPaths = builtins.listToAttrs (
@@ -512,6 +527,31 @@ let # imports
               clusterConfig = eval.clusterConfig config { inherit clusterName nodeName; };
             }
           );
+
+      providerPackageDefinitions = lib.filterAttrs (
+        _: provider: provider.packages != { }
+      ) config.extensions.addressProviders;
+
+      providerPackageConflict =
+        providerName:
+        let
+          conflictClusters = builtins.filter (
+            clusterName:
+            let
+              cluster = config.domain.clusters.${clusterName};
+              serviceNames = builtins.attrNames (
+                lib.filterAttrs (_: service: service.packages != { }) config.extensions.clusterServices
+              );
+              nodeNames = builtins.attrNames ((cluster.machines or { }) // (cluster.vms or { }));
+              clusterPackageNames = builtins.attrNames config.extensions.cluster.packages;
+            in
+            builtins.elem providerName (serviceNames ++ nodeNames ++ clusterPackageNames)
+          ) (builtins.attrNames config.domain.clusters);
+        in
+        if conflictClusters == [ ] then
+          null
+        else
+          "clusterConfig: provider package path collides in cluster(s) ${lib.concatStringsSep ", " conflictClusters}: ${providerName}";
     in
     lib.foldl (acc: elem: attrsets.recursiveUpdate acc elem) config (
       [
@@ -554,6 +594,28 @@ let # imports
           ))
         )
       ))
+      ++ (lib.attrValues (
+        # For all address providers the package extensions are evaluated
+        forEachAttrIn providerPackageDefinitions (
+          providerName: providerDefinition:
+          let
+            conflict = providerPackageConflict providerName;
+          in
+          if conflict != null then
+            throw conflict
+          else
+            add.providerPackages config providerName (
+              clusterName:
+              forEachAttrIn providerDefinition.packages (
+                _: value:
+                evalPackage {
+                  inherit value;
+                  clusterConfig = (eval.clusterConfig config { inherit clusterName; });
+                }
+              )
+            )
+        )
+      ))
     );
 
   nixosModuleTransformations =
@@ -568,7 +630,10 @@ in
 
   config.extensions.transformations = {
 
-    clusterTransformations = [ clusterTransformation ];
+    clusterTransformations = [
+      clusterTransformation
+      providerModules.transformation
+    ];
 
     moduleTransformations = [
       moduleTransformation

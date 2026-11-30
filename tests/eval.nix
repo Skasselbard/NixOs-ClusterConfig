@@ -6,6 +6,8 @@
 }:
 let
   inherit (clusterLib) buildCluster filters;
+
+  addressTypes = import ../src/options/addressTypes.nix { inherit lib; };
   node = {
     system = "x86_64-linux";
     nixosModules = [
@@ -429,6 +431,282 @@ let
   optionDeclarationsIn = path: declarations: lib.attrByPath path null ((lib.evalModules {
     modules = [ ../src/options/extensionOptions.nix ] ++ declarations;
   }).config.extensions);
+  # ── address providers ──
+  addressNode = node // {
+    nixosModules = node.nixosModules ++ [
+      {
+        systemd.network.enable = true;
+        networking.interfaces.eth0.ipv4.addresses = [
+          {
+            address = "10.0.0.7";
+            prefixLength = 24;
+          }
+        ];
+      }
+    ];
+  };
+
+  addressCluster = buildCluster {
+    modules = [ modules.addressProviders.default ];
+    domain = baseDomain // {
+      clusters.lab = {
+        network.known.addresses.clusterVip = {
+          ipv4 = {
+            address = "10.0.0.100";
+            prefixLength = 24;
+          };
+          tags = [ "vip" ];
+        };
+
+        machines.node = addressNode // {
+          network = {
+            interface.eth1.addresses.kubeapi = {
+              ipv4 = {
+                address = "10.0.0.5";
+                prefixLength = 24;
+              };
+              tags = [ "kube-api" ];
+            };
+
+            bridge.br0 = {
+              members = [ "eth0" ];
+              addresses.podman = {
+                ipv4 = {
+                  address = "10.0.0.20";
+                  prefixLength = 24;
+                };
+                tags = [ "podman" ];
+              };
+            };
+
+            match.uplink = {
+              match.mac = "52:54:00:12:34:56";
+              addresses.primary = {
+                ipv4 = {
+                  address = "10.0.0.6";
+                  prefixLength = 24;
+                };
+              };
+            };
+
+            inference.eth0.addresses.inferred = {
+              cidr = "10.0.0.0/24";
+            };
+
+            known.addresses.external = {
+              ipv4 = {
+                address = "10.0.0.50";
+                prefixLength = 24;
+              };
+            };
+          };
+        };
+      };
+    };
+  };
+
+  addressConfig = addressCluster.nixosConfigurations.lab-node.config;
+  addressClusterConfig = addressConfig.clusterConfig;
+  addressClusterView = addressClusterConfig.clusters.lab;
+  addressNodeView = addressClusterConfig.clusters.this.machines.this;
+
+  cidrNode = node // {
+    nixosModules = node.nixosModules ++ [
+      {
+        networking.interfaces.eth2 = {
+          ipv4.addresses = [
+            {
+              address = "10.0.5.7";
+              prefixLength = 24;
+            }
+            {
+              address = "10.1.0.1";
+              prefixLength = 20;
+            }
+          ];
+          ipv6.addresses = [
+            {
+              address = "fd00:1234::5";
+              prefixLength = 64;
+            }
+            {
+              address = "fd00:5678::1";
+              prefixLength = 56;
+            }
+          ];
+        };
+      }
+    ];
+  };
+
+  cidrCluster = buildCluster {
+    modules = [ modules.addressProviders.default ];
+    domain = baseDomain // {
+      clusters.lab.machines.node = cidrNode // {
+        network.inference.eth2.addresses = {
+          within20.cidr = "10.0.0.0/20";
+          hostform.cidr = "10.0.5.7/24";
+          v6.cidr = "fd00:5678::/56";
+          zeroIndex = {
+            cidr = "0.0.0.0/0";
+            index = 0;
+          };
+          prefix32.cidr = "10.0.5.7/32";
+          prefix127.cidr = "fd00:1234::5/127";
+        };
+      };
+    };
+  };
+
+  cidrView =
+    cidrCluster.nixosConfigurations.lab-node.config.clusterConfig.clusters.this.machines.this.network.addresses.ip;
+
+  cidrMultipleCluster = buildCluster {
+    modules = [ modules.addressProviders.default ];
+    domain = baseDomain // {
+      clusters.lab.machines.node = cidrNode // {
+        network.inference.eth2.addresses.multiple.cidr = "10.0.0.0/8";
+      };
+    };
+  };
+
+  dhcpCluster = buildCluster {
+    modules = [ modules.addressProviders.default ];
+    domain = baseDomain // {
+      clusters.lab.machines.node = node // {
+        nixosModules = node.nixosModules ++ [
+          {
+            networking.interfaces.eth9.useDHCP = true;
+          }
+        ];
+        network.inference.eth9.addresses.dynamic.family = "ipv4";
+      };
+    };
+  };
+
+  duplicateAddressCluster = buildCluster {
+    modules = [ modules.addressProviders.default ];
+    domain = baseDomain // {
+      clusters.lab.machines.node = addressNode // {
+        network = {
+          interface.eth1.addresses.duplicate = {
+            ipv4 = {
+              address = "10.0.0.5";
+              prefixLength = 24;
+            };
+          };
+          known.addresses.duplicate = {
+            ipv4 = {
+              address = "10.0.0.6";
+              prefixLength = 24;
+            };
+          };
+        };
+      };
+    };
+  };
+
+  strictResolveCluster = buildCluster {
+    modules = [
+      modules.addressProviders.default
+      ({ ... }: {
+        extensions.addressProviders.broken = {
+          type = "ip";
+          node = {
+            inputOptions = { };
+            addressOptions = addressTypes.ipAddressOptions;
+            resolve = _: {
+              addresses.extra = {
+                ipv4 = {
+                  address = "10.0.0.9";
+                  prefixLength = 24;
+                };
+              };
+            };
+          };
+        };
+      })
+    ];
+    domain = baseDomain // {
+      clusters.lab.machines.node = node // {
+        network.broken.eth0.addresses.declared = {
+          ipv4 = {
+            address = "10.0.0.8";
+            prefixLength = 24;
+          };
+        };
+      };
+    };
+  };
+
+  providerModuleCluster = buildCluster {
+    modules = [
+      modules.addressProviders.default
+      ({ lib, ... }: {
+        extensions.addressProviders.demo = {
+          type = "ip";
+          node = {
+            inputOptions = { };
+            addressOptions = addressTypes.ipAddressOptions;
+            modules =
+              { providerConfig, input, ... }:
+              [
+                {
+                  environment.etc."demo-${input}".text = "yes";
+                }
+              ];
+            resolve =
+              { providerConfig, input, ... }:
+              {
+                addresses = lib.mapAttrs (
+                  _: address:
+                  {
+                    inherit (address) ipv4 ipv6;
+                  }
+                ) providerConfig.${input}.addresses;
+              };
+          };
+        };
+      })
+    ];
+    domain = baseDomain // {
+      clusters.lab = {
+        machines.first = node // {
+          network.demo.eth0.addresses.demo = {
+            ipv4 = {
+              address = "10.0.0.10";
+              prefixLength = 24;
+            };
+          };
+        };
+        machines.second = node;
+      };
+    };
+  };
+
+  providerPackageCluster = buildCluster {
+    modules = [
+      modules.addressProviders.default
+      ({ pkgs, ... }: {
+        extensions.addressProviders.demo = {
+          node = {
+            inputOptions = null;
+            resolve = _: { addresses = { }; };
+          };
+          packages.check = {
+            description = "Demo provider check";
+            package =
+              { clusterConfig }:
+              pkgs.writeShellScriptBin "demo-check" "echo ${clusterConfig.clusters.this.name}";
+          };
+        };
+      })
+    ];
+    domain = baseDomain // {
+      clusters.lab.machines.node = node;
+    };
+  };
+
 in
 {
   tests = {
@@ -640,5 +918,52 @@ in
         domain.clusters.lab.machines.first = node;
       }
     );
+
+    # ── address providers ──
+    addressResolution =
+      addressClusterView.network.addresses.ip.clusterVip.provider == "known"
+      && addressClusterView.network.addresses.ip.clusterVip.input == null
+      && !(addressClusterView.network.addresses.ip ? kubeapi)
+      && addressNodeView.network.addresses.ip.kubeapi.provider == "interface"
+      && addressNodeView.network.addresses.ip.kubeapi.input == "eth1"
+      && addressNodeView.network.addresses.ip.kubeapi.tags == [ "kube-api" ]
+      && addressNodeView.network.addresses.ip.kubeapi.intents.visibility == "cluster"
+      && addressNodeView.network.addresses.ip.podman.ipv4.address == "10.0.0.20"
+      && addressNodeView.network.addresses.ip.primary.provider == "match"
+      && addressNodeView.network.addresses.ip.external.provider == "known"
+      && addressNodeView.network.addresses.ip.external.input == null
+      && addressNodeView.network.addresses.ip.inferred.ipv4.address == "10.0.0.7";
+    addressViewsDeclarationFree =
+      builtins.attrNames addressClusterView.network == [ "addresses" ]
+      && builtins.attrNames addressNodeView.network == [ "addresses" ]
+      && !(addressClusterView.network ? interface)
+      && !(addressNodeView.network ? interface);
+    addressWrites =
+      (builtins.head addressConfig.networking.interfaces.eth1.ipv4.addresses).address == "10.0.0.5"
+      && addressConfig.networking.bridges.br0.interfaces == [ "eth0" ]
+      && (builtins.head addressConfig.networking.interfaces.br0.ipv4.addresses).address == "10.0.0.20"
+      && addressConfig.systemd.network.networks.uplink.matchConfig.MACAddress == "52:54:00:12:34:56"
+      && addressConfig.systemd.network.networks.uplink.addresses == [
+        { Address = "10.0.0.6/24"; }
+      ];
+    cidrInference =
+      cidrView.within20.ipv4.address == "10.0.5.7"
+      && cidrView.hostform.ipv4.address == "10.0.5.7"
+      && cidrView.v6.ipv6.address == "fd00:5678::1"
+      && cidrView.zeroIndex.ipv4.address == "10.0.5.7"
+      && cidrView.prefix32.ipv4.address == "10.0.5.7"
+      && cidrView.prefix127.ipv6.address == "fd00:1234::5";
+    cidrMultiple = failed cidrMultipleCluster.nixosConfigurations;
+    cidrDhcpOnly = failed dhcpCluster.nixosConfigurations;
+    duplicateAddress = failed duplicateAddressCluster.nixosConfigurations;
+    strictAddressResolution = failed strictResolveCluster.nixosConfigurations;
+    providerModulesOnlyDeclared =
+      providerModuleCluster.nixosConfigurations.lab-first.config.environment.etc ? "demo-eth0"
+      && !(providerModuleCluster.nixosConfigurations.lab-second.config.environment.etc ? "demo-eth0");
+    providerPackageOutput =
+      providerPackageCluster.packages.x86_64-linux.lab.demo ? check
+      && builtins.any (
+        entry: entry.attrPath == "lab.demo.check" && entry.kind == "addressProvider"
+      ) providerPackageCluster.packageIndex.packages;
   };
 }

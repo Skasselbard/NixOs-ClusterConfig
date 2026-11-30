@@ -1,4 +1,4 @@
-{ lib, ... }:
+{ config, lib, ... }:
 
 let
 
@@ -35,6 +35,53 @@ let
   # -> attrsOf). Avoid that fragile custom type here; the package transformation
   # handles both leaves and namespaces and supplies metadata defaults.
   packageType = raw;
+
+  addressProviderOptions = import ./addressProviderOptions.nix {
+    inherit
+      lib
+      optionTreeValueWorkaround
+      packageType
+      ;
+  };
+
+  providerNames = builtins.attrNames config.extensions.addressProviders;
+
+  reservedProviderNames = [
+    "addresses"
+    "endpoints"
+    "names"
+    "nameProviders"
+  ];
+
+  reservedAddressOptionNames = [
+    "addresses"
+    "tags"
+    "intents"
+  ];
+
+  hasReservedAddressOption =
+    options:
+    lib.any (name: builtins.elem name reservedAddressOptionNames) (
+      builtins.attrNames (if builtins.isAttrs options then options else { })
+    );
+
+  scopeReservedConflict =
+    provider: scope:
+    let
+      branch = provider.${scope} or null;
+    in
+    branch != null
+    && (
+      hasReservedAddressOption branch.addressOptions
+      || (
+        branch.inputOptions != null
+        && builtins.elem "addresses" (builtins.attrNames branch.inputOptions)
+      )
+    );
+
+  providerScopeMissing =
+    provider:
+    (provider.node or null) == null && (provider.cluster or null) == null;
 
   # WORKAROUND for nixpkgs' `types.anything` merging option declarations.
   #
@@ -84,6 +131,8 @@ let
   };
 
   extensionType = {
+
+    addressProviders = addressProviderOptions.addressProviders;
 
     cluster = {
 
@@ -332,6 +381,33 @@ in
     extensions = extensionType;
   };
   config = {
-
+    assertions = [
+      {
+        assertion = lib.all (name: !(builtins.elem name reservedProviderNames)) providerNames;
+        message = ''
+          clusterConfig: address provider names must not collide with the
+          framework network namespaces: ${lib.concatStringsSep ", " reservedProviderNames}.
+        '';
+      }
+      {
+        assertion = lib.all (
+          name: !(providerScopeMissing config.extensions.addressProviders.${name})
+        ) providerNames;
+        message = "clusterConfig: every address provider must declare a node and/or cluster scope";
+      }
+      {
+        assertion = lib.all (
+          name:
+          let
+            provider = config.extensions.addressProviders.${name};
+          in
+          !(scopeReservedConflict provider "node") && !(scopeReservedConflict provider "cluster")
+        ) providerNames;
+        message = ''
+          clusterConfig: address provider options must not redeclare the
+          framework fields addresses, tags, or intents.
+        '';
+      }
+    ];
   };
 }
