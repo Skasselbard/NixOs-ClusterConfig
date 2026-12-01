@@ -122,6 +122,80 @@ let
       else
         true
     ) addressTypeNames;
+  endpointTypes = config.extensions.endpointTypes;
+  endpointTypeNames = builtins.attrNames endpointTypes;
+  clusterServices = config.extensions.clusterServices;
+
+  endpointRegistryChecks =
+    lib.concatMap (
+      serviceName:
+      let
+        serviceDefinition = clusterServices.${serviceName};
+        endpoints = serviceDefinition.endpoints or { };
+        exposes = endpoints.exposes or { };
+        requirements = kind: endpoints.${kind} or { };
+      in
+      lib.concatMap (
+        typeName:
+        let
+          typeRegistrations = exposes.${typeName} or { };
+        in
+        lib.concatMap (
+          endpointName:
+          let
+            registration = typeRegistrations.${endpointName};
+            servingRoles = registration.servingRoles or [ ];
+            unknownRoles = builtins.filter (role: !(builtins.elem role serviceDefinition.roles)) servingRoles;
+          in
+          [
+            (
+              if !(builtins.hasAttr typeName endpointTypes) then
+                throw "clusterConfig: service '${serviceName}' registers endpoint '${typeName}.${endpointName}' with an unregistered endpoint type. Registered endpoint types: ${
+                  lib.concatStringsSep ", " endpointTypeNames
+                }"
+              else
+                true
+            )
+            (
+              if (registration.required or null) == null then
+                throw "clusterConfig: service '${serviceName}' endpoint '${typeName}.${endpointName}' must set required"
+              else
+                true
+            )
+            (
+              if unknownRoles != [ ] then
+                throw "clusterConfig: service '${serviceName}' endpoint '${typeName}.${endpointName}' references unknown role(s): ${
+                  lib.concatStringsSep ", " unknownRoles
+                }"
+              else
+                true
+            )
+          ]
+        ) (builtins.attrNames typeRegistrations)
+      ) (builtins.attrNames exposes)
+      ++ lib.concatMap (
+        kind:
+        lib.mapAttrsToList (
+          requirementName: requirement:
+          let
+            types = requirement.types or [ ];
+            unknownTypes = builtins.filter (typeName: !(builtins.hasAttr typeName endpointTypes)) types;
+          in
+          if types == [ ] then
+            throw "clusterConfig: service '${serviceName}' ${kind} '${requirementName}' must declare at least one endpoint type"
+          else if unknownTypes != [ ] then
+            throw "clusterConfig: service '${serviceName}' ${kind} '${requirementName}' uses unregistered endpoint type(s): ${
+              lib.concatStringsSep ", " unknownTypes
+            }"
+          else
+            true
+        ) (requirements kind)
+      ) [
+        "requires"
+        "wants"
+      ]
+    ) (builtins.attrNames clusterServices);
+
   checkName =
     kind: name:
     if name == "this" || builtins.match "[A-Za-z0-9_][A-Za-z0-9_-]*" name == null then
@@ -216,4 +290,4 @@ let
         "vms"
       ];
 in
-builtins.deepSeq (checks ++ scopeConflicts ++ metadataChecks ++ addressRegistryChecks) config
+builtins.deepSeq (checks ++ scopeConflicts ++ metadataChecks ++ addressRegistryChecks ++ endpointRegistryChecks) config

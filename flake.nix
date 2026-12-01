@@ -103,6 +103,23 @@
 
       clusterConfigModules = {
 
+        # Built-in endpoint types. The endpoint registry is separate from address
+        # types; each type owns its registration/declaration option trees and
+        # resolver.
+        endpointTypes = {
+          default = {
+            imports = [
+              self.clusterConfigModules.endpointTypes.ip
+              self.clusterConfigModules.endpointTypes.hostname
+              self.clusterConfigModules.endpointTypes.unix
+            ];
+          };
+
+          ip.imports = [ "${self}/src/modules/endpointTypes/ip.nix" ];
+          hostname.imports = [ "${self}/src/modules/endpointTypes/hostname.nix" ];
+          unix.imports = [ "${self}/src/modules/endpointTypes/unix.nix" ];
+        };
+
         # Built-in address types. Providers reference these type names and the
         # resolved network view is generated from this registry.
         addressTypes = {
@@ -143,6 +160,7 @@
         # Imports a selection of useful deployment modules
         default = {
           imports = [
+            self.clusterConfigModules.endpointTypes.default
             self.clusterConfigModules.addressProviders.default
             self.clusterConfigModules.home-manager
             self.clusterConfigModules.nixos-anywhere

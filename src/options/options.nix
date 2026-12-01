@@ -33,6 +33,10 @@ let
 
   networkOptions = import ./networkOptions.nix { inherit lib config; };
 
+  endpointOptions = import ./endpointOptions.nix {
+    inherit lib;
+  };
+
   domainType = {
     suffix = domainDefinitionType;
     clusters = mkOption {
@@ -103,6 +107,12 @@ let
               Additional Configuration in the form of a NixOs module.
             '';
             type = raw;
+            default = { };
+          };
+
+          endpoints = mkOption {
+            description = "Cluster-specific endpoint declarations and dependency bindings.";
+            type = endpointOptions.userEndpointType config.extensions.endpointTypes serviceDefinition;
             default = { };
           };
         }

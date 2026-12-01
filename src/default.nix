@@ -19,6 +19,8 @@ let # imports
   # see src/serviceSelection.nix and doc/Decisions.md (D3).
   serviceSelection = import ./serviceSelection.nix { inherit lib clusterlib filters; };
 
+  endpointResolution = import ./network/endpoints.nix { inherit lib clusterlib; };
+
   # Use the NixOs module system to evaluate the clusterConfig
   #
   # - Add a list of clusterConfigModules from 'clusterConfig.modules' to the module list
@@ -108,20 +110,27 @@ let # imports
       serviceSelectedCluster = serviceSelection selectorsCheckedCluster;
 
       # Step 5:
-      # Transform the machine configurations (and the cluster configuration)
-      serviceAnnotatedCluster = applyClusterTransformations serviceSelectedCluster serviceSelectedCluster.extensions.transformations.moduleTransformations;
+      # Resolve exposed endpoints after service selection, before service
+      # modules receive clusterConfig. Endpoint resolution may read addresses,
+      # resolved selectors/roles, and the first-pass node configuration; it may
+      # not read the final node configuration.
+      endpointAnnotatedCluster = endpointResolution serviceSelectedCluster;
 
       # Step 6:
+      # Transform the machine configurations (and the cluster configuration)
+      serviceAnnotatedCluster = applyClusterTransformations endpointAnnotatedCluster endpointAnnotatedCluster.extensions.transformations.moduleTransformations;
+
+      # Step 7:
       # Evaluate the final NixosConfigurations that can be added as build targets
       guestConfiguredCluster = evalMachines serviceAnnotatedCluster;
       hostsAnnotatedCluster = applyClusterTransformations guestConfiguredCluster guestConfiguredCluster.extensions.transformations.hostTransformations;
       nixosConfiguredCluster = hostsAnnotatedCluster;
 
-      # Step 7:
+      # Step 8:
       # Transformations to add packages for deployment scripts and other tools
       deploymentAnnotatedCluster = applyClusterTransformations nixosConfiguredCluster nixosConfiguredCluster.extensions.transformations.deploymentTransformations;
 
-      # Step 8:
+      # Step 9:
       # Transformations to generate cluster information
       infoAnnotatedCluster = applyClusterTransformations deploymentAnnotatedCluster deploymentAnnotatedCluster.extensions.transformations.infoTransformations;
 

@@ -328,6 +328,7 @@ let
                     scope = "cluster";
                     network = clusterDefinition.network or { };
                   };
+                  endpoints = clusterDefinition.network.endpoints or { };
                 };
 
                 # users TODO: add users?

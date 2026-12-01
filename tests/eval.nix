@@ -540,6 +540,74 @@ let
   # Phase 2: aliases, nodeAddress, and keepalived in one cluster. The fixture
   # deliberately covers a machine target, a VM target, and a non-participating
   # node.
+  # ── endpoints ──
+  phase3EndpointCluster = buildCluster {
+    modules = [
+      modules.addressProviders.default
+      modules.endpointTypes.default
+      ({ ... }: {
+        extensions.clusterServices.demo = {
+          defaultModule = { };
+          roles = [ "server" ];
+
+          endpoints = {
+            exposes.ip.api = {
+              required = true;
+              servingRoles = [ "server" ];
+              name = {
+                canonical = true;
+                prefix = "api";
+                aliases = [ "api-alias.example.com" ];
+              };
+              protocol = "tcp";
+              scheme = "https";
+              port = 8443;
+            };
+
+            exposes.hostname.db = {
+              required = false;
+              hostname = "db.example.com";
+              aliases = [ "db-read.example.com" ];
+              port = 5432;
+            };
+
+            exposes.unix.admin = {
+              required = false;
+              path = "/run/demo/admin.sock";
+            };
+          };
+        };
+      })
+    ];
+    domain = baseDomain // {
+      clusters.lab = {
+        machines.node = node // {
+          network.interface.eth0.addresses.primary = {
+            ipv4 = {
+              address = "10.0.0.10";
+              prefixLength = 24;
+            };
+            tags = [ "api" ];
+          };
+        };
+        services.demo = {
+          selectors = [ (filters.machineName "node") ];
+          roles.server = [ (filters.machineName "node") ];
+          endpoints.exposes.ip.api = {
+            address = { node = "primary"; };
+          };
+          endpoints.exposes.hostname.db = { };
+        };
+      };
+    };
+  };
+
+  phase3Config = phase3EndpointCluster.nixosConfigurations.lab-node.config;
+  phase3ClusterView = phase3Config.clusterConfig.clusters.lab;
+  phase3Endpoint = phase3ClusterView.network.endpoints.demo.ip.api;
+  phase3ServiceEndpoint = phase3ClusterView.services.demo.endpoints.exposes.ip.api;
+
+
   phase2Node = node // {
     network.interface.eth0.addresses.primary = {
       ipv4 = {
@@ -633,11 +701,494 @@ let
     };
   };
 
+  # ── Phase 3 endpoint fixtures ──
+  phase3RoleCluster = buildCluster {
+    modules = [
+      modules.addressProviders.default
+      modules.endpointTypes.default
+      ({ ... }: {
+        extensions.clusterServices.demo = {
+          defaultModule = { };
+          roles = [ "server" "worker" ];
+          endpoints.exposes.ip.api = {
+            required = true;
+            servingRoles = [ "server" ];
+            port = 80;
+          };
+        };
+      })
+    ];
+    domain = baseDomain // {
+      clusters.lab = {
+        machines.cp1 = node // {
+          network.interface.eth0.addresses.primary = {
+            ipv4 = {
+              address = "10.0.1.11";
+              prefixLength = 24;
+            };
+          };
+        };
+        machines.cp2 = node // {
+          network.interface.eth0.addresses.primary = {
+            ipv4 = {
+              address = "10.0.1.12";
+              prefixLength = 24;
+            };
+          };
+        };
+        services.demo = {
+          selectors = [ (filters.clusterNodes) ];
+          roles.server = [ (filters.machineName "cp1") ];
+          roles.worker = [ (filters.machineName "cp2") ];
+          endpoints.exposes.ip.api = {
+            address = { node = "primary"; };
+          };
+        };
+      };
+    };
+  };
+
+  phase3RoleEndpoint =
+    phase3RoleCluster.nixosConfigurations.lab-cp1.config.clusterConfig.clusters.lab.network.endpoints.demo.ip.api;
+
+  phase3ClusterAddressCluster = buildCluster {
+    modules = [
+      modules.addressProviders.default
+      modules.endpointTypes.default
+      ({ ... }: {
+        extensions.clusterServices.demo = {
+          defaultModule = { };
+          endpoints.exposes.ip.shared = {
+            required = true;
+            port = 443;
+          };
+        };
+      })
+    ];
+    domain = baseDomain // {
+      clusters.lab = {
+        network.known.addresses.vip = {
+          ipv4 = {
+            address = "10.0.2.100";
+            prefixLength = 24;
+          };
+          tags = [ "shared" ];
+        };
+        machines.node = node // {
+          network.interface.eth0.addresses.primary = {
+            ipv4 = {
+              address = "10.0.2.10";
+              prefixLength = 24;
+            };
+          };
+        };
+        services.demo = {
+          selectors = [ (filters.machineName "node") ];
+          endpoints.exposes.ip.shared = {
+            address = { cluster = "vip"; };
+            bind = "any";
+          };
+        };
+      };
+    };
+
+  };
+
+  phase3ClusterAddressEndpoint =
+    phase3ClusterAddressCluster.nixosConfigurations.lab-node.config.clusterConfig.clusters.lab.network.endpoints.demo.ip.shared;
+
+  phase3ExtensionCluster = buildCluster {
+    modules = [
+      modules.addressProviders.default
+      modules.endpointTypes.default
+      ({ lib, ... }: {
+        extensions.endpointTypes.metrics = {
+          expose = {
+            options = {
+              registration = { };
+              declaration = { };
+              shared = {
+                path = lib.mkOption {
+                  type = lib.types.str;
+                  default = "/metrics";
+                };
+                format = lib.mkOption {
+                  type = lib.types.str;
+                  default = "prometheus";
+                };
+              };
+            };
+
+            resolve =
+              { endpoint, servingNodes, ... }:
+              let
+                nodeNames = lib.sort builtins.lessThan (builtins.attrNames servingNodes);
+              in
+              {
+                targets = map (nodeName: {
+                  node = nodeName;
+                  path = endpoint.path;
+                  format = endpoint.format;
+                }) nodeNames;
+                names = { };
+                nodeData = {
+                  ${builtins.head nodeNames} = { custom = true; };
+                };
+                visibility = "site";
+              };
+          };
+
+          dependency = {
+            options = { };
+            external.options = { };
+          };
+        };
+
+        extensions.clusterServices.extdemo = {
+          defaultModule = { };
+          endpoints.exposes.metrics.metrics = {
+            required = true;
+            path = "/metrics";
+          };
+        };
+      })
+    ];
+    domain = baseDomain // {
+      clusters.lab = {
+        machines.node = node;
+        services.extdemo = {
+          selectors = [ (filters.machineName "node") ];
+          endpoints.exposes.metrics.metrics = { };
+        };
+      };
+    };
+  };
+
+  phase3ExtensionEndpoint =
+    phase3ExtensionCluster.nixosConfigurations.lab-node.config.clusterConfig.clusters.lab.network.endpoints.extdemo.metrics.metrics;
+
+
+
   phase2Config = phase2Cluster.nixosConfigurations.lab-cp1.config;
   phase2ClusterConfig = phase2Config.clusterConfig;
   phase2ClusterView = phase2ClusterConfig.clusters.lab;
   phase2NodeView = phase2ClusterConfig.clusters.this.machines.this.network.addresses.ip;
   phase2KeepalivedConfig = phase2Cluster.nixosConfigurations.lab-cp1.config.services.keepalived;
+  phase3DependencyCluster = buildCluster {
+    modules = [
+      modules.addressProviders.default
+      modules.endpointTypes.default
+      ({ ... }: {
+        extensions.clusterServices.producer = {
+          defaultModule = { };
+          endpoints.exposes.ip.db = {
+            required = true;
+            protocol = "tcp";
+            port = 5432;
+          };
+        };
+
+        extensions.clusterServices.consumer = {
+          defaultModule = { };
+          endpoints = {
+            requires.database = {
+              types = [ "ip" "hostname" ];
+              external = true;
+            };
+            wants.cache = {
+              types = [ "ip" ];
+              external = true;
+            };
+          };
+        };
+      })
+    ];
+    domain = baseDomain // {
+      clusters.lab = {
+        machines.node = node // {
+          network.interface.eth0.addresses.primary = {
+            ipv4 = {
+              address = "10.0.3.10";
+              prefixLength = 24;
+            };
+          };
+        };
+        services = {
+          producer = {
+            selectors = [ (filters.machineName "node") ];
+            endpoints.exposes.ip.db = {
+              address = { node = "primary"; };
+            };
+          };
+          consumer = {
+            selectors = [ (filters.machineName "node") ];
+            endpoints.requires.database.ip = {
+              service = "producer";
+              endpoint = "db";
+            };
+            endpoints.wants.cache.ip.external = {
+              name = "cache.example.com";
+              port = 6379;
+            };
+          };
+        };
+      };
+    };
+  };
+
+  phase3DependencyView =
+    phase3DependencyCluster.nixosConfigurations.lab-node.config.clusterConfig.clusters.lab.services.consumer.endpoints;
+  phase3MissingProducerCluster = buildCluster {
+    modules = [
+      modules.addressProviders.default
+      modules.endpointTypes.default
+      ({ ... }: {
+        extensions.clusterServices.consumer = {
+          defaultModule = { };
+          endpoints.requires.database = {
+            types = [ "ip" ];
+          };
+        };
+      })
+    ];
+    domain = baseDomain // {
+      clusters.lab = {
+        machines.node = node;
+        services.consumer = {
+          selectors = [ (filters.machineName "node") ];
+          endpoints.requires.database.ip = {
+            service = "missing";
+            endpoint = "db";
+          };
+        };
+      };
+    };
+  };
+
+  phase3WantsMissingProducerCluster = buildCluster {
+    modules = [
+      modules.addressProviders.default
+      modules.endpointTypes.default
+      ({ ... }: {
+        extensions.clusterServices.consumer = {
+          defaultModule = { };
+          endpoints.wants.cache = {
+            types = [ "ip" ];
+          };
+        };
+      })
+    ];
+    domain = baseDomain // {
+      clusters.lab = {
+        machines.node = node;
+        services.consumer = {
+          selectors = [ (filters.machineName "node") ];
+          endpoints.wants.cache.ip = {
+            service = "missing";
+            endpoint = "cache";
+          };
+        };
+      };
+    };
+  };
+
+  phase3WantsMissingView =
+    phase3WantsMissingProducerCluster.nixosConfigurations.lab-node.config.clusterConfig.clusters.lab.services.consumer.endpoints;
+
+
+
+  phase3RequiredMissingCluster = buildCluster {
+    modules = [
+      modules.addressProviders.default
+      modules.endpointTypes.default
+      ({ ... }: {
+        extensions.clusterServices.demo = {
+          defaultModule = { };
+          endpoints.exposes.ip.api = {
+            required = true;
+            port = 80;
+          };
+        };
+      })
+    ];
+    domain = baseDomain // {
+      clusters.lab.machines.node = node;
+      clusters.lab.services.demo = {
+        selectors = [ (filters.machineName "node") ];
+      };
+    };
+  };
+
+  phase3UnknownRoleCluster = buildCluster {
+    modules = [
+      modules.addressProviders.default
+      modules.endpointTypes.default
+      ({ ... }: {
+        extensions.clusterServices.demo = {
+          defaultModule = { };
+          roles = [ "server" ];
+          endpoints.exposes.ip.api = {
+            required = false;
+            servingRoles = [ "missing" ];
+            port = 80;
+          };
+        };
+      })
+    ];
+    domain = baseDomain // {
+      clusters.lab.machines.node = node;
+      clusters.lab.services.demo = {
+        selectors = [ (filters.machineName "node") ];
+      };
+    };
+  };
+
+  phase3UnselectedRoleCluster = buildCluster {
+    modules = [
+      modules.addressProviders.default
+      modules.endpointTypes.default
+      ({ ... }: {
+        extensions.clusterServices.demo = {
+          defaultModule = { };
+          roles = [ "server" ];
+          endpoints.exposes.ip.api = {
+            required = true;
+            servingRoles = [ "server" ];
+            port = 80;
+          };
+        };
+      })
+    ];
+    domain = baseDomain // {
+      clusters.lab = {
+        machines.cp1 = node // {
+          network.interface.eth0.addresses.primary = {
+            ipv4 = {
+              address = "10.0.4.11";
+              prefixLength = 24;
+            };
+          };
+        };
+        machines.cp2 = node // {
+          network.interface.eth0.addresses.primary = {
+            ipv4 = {
+              address = "10.0.4.12";
+              prefixLength = 24;
+            };
+          };
+        };
+        services.demo = {
+          selectors = [ (filters.machineName "cp1") ];
+          roles.server = [ (filters.machineName "cp2") ];
+          endpoints.exposes.ip.api = {
+            address = { node = "primary"; };
+          };
+        };
+      };
+    };
+  };
+
+  phase3LocalBindCluster = buildCluster {
+    modules = [
+      modules.addressProviders.default
+      modules.endpointTypes.default
+      ({ ... }: {
+        extensions.clusterServices.demo = {
+          defaultModule = { };
+          endpoints.exposes.ip.api = {
+            required = true;
+            port = 80;
+          };
+        };
+      })
+    ];
+    domain = baseDomain // {
+      clusters.lab = {
+        machines.node = node // {
+          network.known.addresses.loop = {
+            ipv4 = {
+              address = "127.0.0.1";
+              prefixLength = 8;
+            };
+            intents.visibility = "loopback";
+            tags = [ "loop" ];
+          };
+        };
+        services.demo = {
+          selectors = [ (filters.machineName "node") ];
+          endpoints.exposes.ip.api = {
+            address = { node = "loop"; };
+            bind = { tags = [ "loop" ]; };
+          };
+        };
+      };
+    };
+  };
+
+  phase3LocalBindEndpoint =
+    phase3LocalBindCluster.nixosConfigurations.lab-node.config.clusterConfig.clusters.lab.network.endpoints.demo.ip.api;
+
+  phase3InvalidLocalBindCluster = buildCluster {
+    modules = [
+      modules.addressProviders.default
+      modules.endpointTypes.default
+      ({ ... }: {
+        extensions.clusterServices.demo = {
+          defaultModule = { };
+          endpoints.exposes.ip.api = {
+            required = true;
+            port = 80;
+          };
+        };
+      })
+    ];
+    domain = baseDomain // {
+      clusters.lab = {
+        machines.node = node // {
+          network.known.addresses.loop = {
+            ipv4 = {
+              address = "127.0.0.1";
+              prefixLength = 8;
+            };
+            intents.visibility = "loopback";
+          };
+        };
+        services.demo = {
+          selectors = [ (filters.machineName "node") ];
+          endpoints.exposes.ip.api = {
+            address = { node = "loop"; };
+            bind = "any";
+          };
+        };
+      };
+
+
+
+    };
+  };
+  phase3NoServingCluster = buildCluster {
+    modules = [
+      modules.addressProviders.default
+      modules.endpointTypes.default
+      ({ ... }: {
+        extensions.clusterServices.demo = {
+          defaultModule = { };
+          endpoints.exposes.ip.api = {
+            required = true;
+            port = 80;
+          };
+        };
+      })
+    ];
+    domain = baseDomain // {
+      clusters.lab.machines.node = node;
+      clusters.lab.services.demo = {
+        selectors = [ ];
+      };
+    };
+  };
+
+
 
   phase2MissingAliasCluster = buildCluster {
     modules = [ modules.addressProviders.default ];
@@ -1334,9 +1885,9 @@ in
       && addressClusterConfig.clusters.lab.vms.vm.network.addresses.ip.vmApi.input == "eth2"
       && addressClusterConfig.clusters.lab.vms.vm.network.addresses.ip.vmApi.ipv4.address == "10.0.0.30";
     addressViewsDeclarationFree =
-      builtins.attrNames addressClusterView.network == [ "addresses" ]
-      && builtins.attrNames addressNodeView.network == [ "addresses" ]
-      && builtins.attrNames addressClusterConfig.clusters.lab.vms.vm.network == [ "addresses" ]
+      builtins.attrNames addressClusterView.network == [ "addresses" "endpoints" ]
+      && builtins.attrNames addressNodeView.network == [ "addresses" "endpoints" ]
+      && builtins.attrNames addressClusterConfig.clusters.lab.vms.vm.network == [ "addresses" "endpoints" ]
       && !(addressClusterView.network ? interface)
       && !(addressNodeView.network ? interface);
     addressWrites =
@@ -1372,6 +1923,84 @@ in
       && addressCluster.extensions.addressTypes.ip.resolvedOptions ? ipv4
       && addressCluster.extensions.addressTypes.ip.resolvedOptions ? ipv6;
     unregisteredAddressType = failed unregisteredTypeCluster.nixosConfigurations;
+    phase3Basics =
+      phase3Endpoint.service == "demo"
+      && phase3Endpoint.type == "ip"
+      && phase3Endpoint.name == "api"
+      && phase3Endpoint.required
+      && phase3Endpoint.servingRoles == [ "server" ]
+      && builtins.attrNames phase3Endpoint.servingNodes == [ "node" ]
+      && phase3Endpoint.servingNodes.node.bind.ipv4.address == "10.0.0.10"
+      && phase3Endpoint.intents.visibility == "cluster"
+      && builtins.length phase3Endpoint.targets == 1
+      && (builtins.head phase3Endpoint.targets).node == "node"
+      && (builtins.head phase3Endpoint.targets).address.ipv4.address == "10.0.0.10"
+      && (builtins.head phase3Endpoint.targets).name == "api.demo.lab.example.com"
+      && (builtins.head phase3Endpoint.targets).port == 8443
+      && phase3Endpoint.names.dns."api.demo.lab.example.com".canonical
+      && phase3Endpoint.names.dns."api.demo.lab.example.com".managed
+      && phase3Endpoint.names.dns."api-alias.example.com".aliasOf == "api.demo.lab.example.com"
+      && phase3ServiceEndpoint.name == "api"
+      && phase3ClusterView.network.endpoints.demo.hostname.db.targets == [
+        {
+          hostname = "db.example.com";
+          port = 5432;
+        }
+      ]
+      && phase3ClusterView.network.endpoints.demo.hostname.db.servingNodes.node.bind == "any"
+      && phase3ClusterView.network.endpoints.demo.hostname.db.names.dns."db.example.com".managed == false
+      && !(phase3ClusterView.network.endpoints.demo.unix ? admin);
+    phase3Roles =
+      builtins.attrNames phase3RoleEndpoint.servingNodes == [ "cp1" ]
+      && builtins.length phase3RoleEndpoint.targets == 1
+      && (builtins.head phase3RoleEndpoint.targets).node == "cp1"
+      && (builtins.head phase3RoleEndpoint.targets).address.ipv4.address == "10.0.1.11";
+    phase3ClusterAddress =
+      builtins.attrNames phase3ClusterAddressEndpoint.servingNodes == [ "node" ]
+      && phase3ClusterAddressEndpoint.servingNodes.node.bind == "any"
+      && (builtins.head phase3ClusterAddressEndpoint.targets).address.ipv4.address == "10.0.2.100"
+      && !((builtins.head phase3ClusterAddressEndpoint.targets) ? node);
+    phase3Extension =
+      phase3ExtensionEndpoint.service == "extdemo"
+      && phase3ExtensionEndpoint.type == "metrics"
+      && phase3ExtensionEndpoint.intents.visibility == "site"
+      && phase3ExtensionEndpoint.servingNodes.node.custom
+      && phase3ExtensionEndpoint.targets == [
+        {
+          node = "node";
+          path = "/metrics";
+          format = "prometheus";
+        }
+      ]
+      && phase3ExtensionEndpoint.names == { };
+    phase3Dependencies =
+      phase3DependencyView.requires.database.source == {
+        service = "producer";
+        type = "ip";
+        endpoint = "db";
+      }
+      && phase3DependencyView.requires.database.endpoint.name == "db"
+      && (builtins.head phase3DependencyView.requires.database.targets).address.ipv4.address == "10.0.3.10"
+      && phase3DependencyView.wants.cache.source.external.name == "cache.example.com"
+      && phase3DependencyView.wants.cache.source.external.port == 6379
+      && phase3DependencyView.wants.cache.endpoint == null
+      && phase3DependencyView.wants.cache.targets == [
+        {
+          hostname = "cache.example.com";
+          port = 6379;
+        }
+      ];
+    phase3Failures =
+      failed phase3RequiredMissingCluster.nixosConfigurations.lab-node.config.clusterConfig.clusters.lab.network.endpoints
+      && failed phase3UnknownRoleCluster.nixosConfigurations.lab-node.config.clusterConfig.clusters.lab.network.endpoints
+      && failed phase3UnselectedRoleCluster.nixosConfigurations.lab-cp1.config.clusterConfig.clusters.lab.network.endpoints
+      && failed phase3InvalidLocalBindCluster.nixosConfigurations.lab-node.config.clusterConfig.clusters.lab.network.endpoints
+      && failed phase3NoServingCluster.nixosConfigurations.lab-node.config.clusterConfig.clusters.lab.network.endpoints
+      && failed phase3MissingProducerCluster.nixosConfigurations.lab-node.config.clusterConfig.clusters.lab.services.consumer.endpoints;
+    phase3WantsMissing = phase3WantsMissingView.wants.cache == null;
+    phase3LocalBind =
+      phase3LocalBindEndpoint.servingNodes.node.bind.intents.visibility == "loopback"
+      && !(phase3ClusterView.network ? names);
     phase2Aliases =
       phase2ClusterView.network.addresses.ip.clusterAlias.provider == "reference"
       && phase2ClusterView.network.addresses.ip.clusterAlias.input == "clusterTarget"

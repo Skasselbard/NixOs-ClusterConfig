@@ -271,6 +271,11 @@ Register a new endpoint type. Built-in `ip`, `hostname`, and `unix` use the same
 An endpoint type defines an `expose` schema, a `dependency` schema, and a resolver. See
 [Service Endpoints](ServiceEndpoints.md#endpoint-type-interface).
 
+Built-in endpoint types are normal cluster-config modules under
+`clusterConfigModules.endpointTypes`; `clusterConfigModules.endpointTypes.default`
+contains `ip`, `hostname`, and `unix` and is included in
+`clusterConfigModules.default`.
+
 ```nix
 {
   config.extensions.endpointTypes.metrics = {

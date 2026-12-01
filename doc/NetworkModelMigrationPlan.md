@@ -554,20 +554,127 @@ changes.
 16. Which focused tests and fixtures are required for endpoint resolution, role
     affinity, bind validation, dependency bindings, and extension types?
 
+### Answers
+
+1. **`extensions.endpointTypes.<type>` schema:** the registry entry has
+   `expose.options.registration`, `expose.options.declaration`, and
+   `expose.options.shared` option trees using the existing
+   `optionTreeValueWorkaround`; `expose.resolve` is a required raw resolver
+   function; `dependency.options` is an option tree for flattened requirement
+   settings; and `dependency.external.options` is the option tree for an
+   external binding. Option trees merge contributions at distinct paths and
+   reject conflicting declarations of the same path. `registration` is
+   service-maintainer-only, `declaration` is cluster-user-only, and `shared`
+   supplies registration defaults that the cluster user may override.
+2. **Built-in registration:** `ip`, `hostname`, and `unix` live under
+   `src/modules/endpointTypes/` and are loaded by the default endpoint-type
+   bundle from `flake.nix`, matching address types. An endpoint type is
+   registered exactly once; the registry uses an exact-one-definition merge and
+   rejects duplicate type names.
+3. **Dynamic options:** `src/options/endpointOptions.nix` generates both the
+   registration options under `extensions.clusterServices.<svc>.endpoints` and
+   the cluster-user options under `services.<svc>.endpoints`. The user-side
+   `exposes.<type>.<name>` option is generated only for registered types and
+   names; its submodule combines `declaration` and `shared`, with registration
+   shared values injected as per-leaf defaults. The user side also has a
+   `nullOr` wrapper so optional endpoints can be absent or explicitly disabled.
+   Unknown types and names have no option path.
+4. **Built-in schemas:** `ip` has required `address` and optional `bind`
+   declarations, shared `name`, `protocol`, `scheme`, and nullable `port`;
+   `hostname` has required registration `hostname`, shared `aliases`, `protocol`,
+   and required `port`, and a declaration `bind` limited to `any` or `loopback`;
+   `unix` has a required shared `path` and no address, name, bind, port, or
+   protocol. Framework common fields are `required`, `description`,
+   `servingRoles`, and shared `intents.visibility`.
+5. **Pipeline:** endpoint resolution is a new `src/network/endpoints.nix` step in
+   `src/default.nix` immediately after service selection and before
+   `moduleTransformations`. It receives the pre-resolution cluster configuration
+   and the resolved cluster view, including resolved selectors and roles, node
+   addresses, and initial node configuration. `src/lib.nix` preserves
+   `network.endpoints` in the resolved view, and `nixosOptions.nix` exposes it
+   to final node modules.
+6. **Serving nodes:** service selectors resolve to selected node names. An empty
+   `servingRoles` uses all selected nodes; otherwise `servingNodes` is the unique
+   union of the resolved role node sets. Every role node must be selected, every
+   role name must be declared by the service, duplicates do not duplicate nodes,
+   and every enabled endpoint needs at least one serving node. Disabled optional
+   endpoints are skipped entirely.
+
+
+7. **Resolver contract:** `servingNodes` is an attrset keyed by node name whose
+   values are resolved node objects. A resolver returns `targets` (non-empty
+   list), optional `names` (`nameType -> name -> entry`), optional `nodeData`
+   (`node -> arbitrary attrset`), and optional `visibility`. The framework
+   creates `{}` entries for omitted node data and rejects extra node-data keys;
+   built-in `ip` and `hostname` use `{ bind = ...; }`, and `unix` uses `{}`.
+8. **Targets:** an `ip` node target is `{ node; address; name; port; }`; a
+   cluster-address target omits `node`; `hostname` is `{ hostname; port; }`;
+   `unix` is `{ node; path; }` per serving node; extension targets are
+   type-defined. `port = null` is valid for `ip` because the endpoint contract
+   declares `ip.port` as nullable and an IP-backed endpoint can be address-only;
+   `hostname` and external `ip` require a port, and `unix` has no port.
+9. **Bind semantics:** selectors are exactly one of a name or a tag object; tag
+   matching is conjunction; a name or tag selector must match exactly one
+   address. `bind` is `"any"`, `"loopback"`, `{ address = <name>; }`, or
+   `{ tags = [ ... ]; }`, and is resolved independently on every serving node.
+   `ip` defaults to the selected node address for a node selector and requires a
+   bind for a cluster selector; `hostname` defaults to `"any"` and accepts only
+   `"any"` or `"loopback"`; `unix` has no bind. Local target visibility
+   constrains bind per D29; mixed local and non-local targets are errors.
+10. **Names in this phase:** resolvers return raw per-name-type data under
+    `names.<nameType>.<name>`. Built-in `ip` and `hostname` produce `dns` entries
+    and `unix` produces none. `managed`, the name-type registry, and
+    `network.names` aggregation are deferred to Phase 4.
+11. **Resolved views:** `network.endpoints.<service>.<type>.<name>` is the public
+    catalogue and `services.<service>.endpoints.exposes` uses the same resolved
+    values. `requires` and `wants` are excluded from the public catalogue and
+    remain service-local only.
+12. **Dependencies:** registration declares `types` (non-empty) and
+    `external = false` by default. User bindings are type-first; the selected
+    type must be listed, an internal binding sets `service` and `endpoint`, and
+    an external binding uses `external` only when permitted. `requires` must be
+    bound; `wants` may be absent or null and degrades when the producer endpoint
+    is absent. The resolved envelope is exactly `source`, `endpoint`, and
+    `targets`; internal `source` has `service`, `type`, and `endpoint`, external
+    `source` has `external`. Type-specific dependency options are binding inputs
+    and are not added to the resolved envelope.
+13. **External `ip`:** exactly one of literal `name` or `address` is required and
+    `port` is required. `name` resolves to `{ hostname; port; }` and `address`
+    resolves to `{ address; port; }`. External targets are never resolved
+    against the network views or published.
+14. **Extension validation:** the framework requires an attrset result with only
+    `targets`, `names`, `nodeData`, and `visibility`; targets must be a non-empty
+    list; names and node data must be attrsets with valid serving-node keys; and
+    visibility must use the address visibility vocabulary. Effective visibility
+    is still framework-owned and defaults to `"cluster"` when omitted. Extension
+    types cannot bypass common serving-node, target, node-data, visibility, or
+    envelope invariants.
+15. **Docs gaps:** if implementation exposes a gap, report its description and at
+    least one concrete solution before applying a conceptual change. The first
+    pass must not add `source.options`; the dependency envelope remains as
+    documented.
+16. **Focused tests:** cover built-in node and cluster targets, role affinity,
+    bind defaults and validation, selector cardinality and tag conjunction,
+    local visibility constraints, optional/required/disabled endpoints, unknown
+    roles, empty serving sets, extension target/name/node-data/visibility
+    validation, internal and external dependencies, missing producers, and the
+    absence of `network.names` aggregation.
+
+
 ### Tasks
 
-- [ ] Add `extensions.endpointTypes`.
-- [ ] Register built-in `ip`, `hostname`, and `unix`.
-- [ ] Add service endpoint registration and cluster endpoint declaration options.
-- [ ] Add serving-node computation and role validation.
-- [ ] Add endpoint resolution, `targets`, `nodeData`, per-endpoint `names`, and
+- [x] Add `extensions.endpointTypes`.
+- [x] Register built-in `ip`, `hostname`, and `unix`.
+- [x] Add service endpoint registration and cluster endpoint declaration options.
+- [x] Add serving-node computation and role validation.
+- [x] Add endpoint resolution, `targets`, `nodeData`, per-endpoint `names`, and
       effective visibility.
-- [ ] Add `network.endpoints` and resolved `services.<service>.endpoints.exposes`.
-- [ ] Add `requires`/`wants` bindings and dependency envelopes.
-- [ ] Add built-in target, bind, external-target, and local-visibility validation.
-- [ ] Add focused endpoint tests.
-- [ ] Stop after the first implementation pass and report for directional review before testing.
-- [ ] Update docs only for accepted Phase 3 decisions.
+- [x] Add `network.endpoints` and resolved `services.<service>.endpoints.exposes`.
+- [x] Add `requires`/`wants` bindings and dependency envelopes.
+- [x] Add built-in target, bind, external-target, and local-visibility validation.
+- [x] Add focused endpoint tests.
+- [x] Stop after the first implementation pass and report for directional review before testing.
+- [x] Update docs only for accepted Phase 3 decisions.
 
 ### Exit criteria
 
@@ -579,6 +686,15 @@ changes.
 - Per-endpoint `names` are computed but `network.names` is not aggregated yet.
 - Existing services and `serviceAddresses` consumers remain unchanged.
 - `nix flake check` passes.
+
+**Status:** Phase 3 complete. Endpoint types, built-in `ip`/`hostname`/`unix`
+registrations, generated service options, serving-role resolution, target/bind
+validation, `network.endpoints`, and dependency envelopes are implemented.
+`network.names` and name-provider filtering remain deferred to Phase 4. The first
+implementation pass required fixes for endpoint declaration path generation, bind
+selector handling when nullable option defaults are present, and endpoint error
+messages using the type-defined `name` option instead of the endpoint identity.
+`nix flake check --no-build` and the focused endpoint fixtures pass.
 
 ## Phase 4 — Name provisioning
 

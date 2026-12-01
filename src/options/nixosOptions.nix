@@ -59,6 +59,12 @@ let
         type = submodule { options = addressTypeOptions; };
         default = { };
       };
+
+      endpoints = mkOption {
+        description = "Resolved service endpoint catalogue.";
+        type = attrsOf raw;
+        default = { };
+      };
     };
   };
 
@@ -141,6 +147,12 @@ let
             };
           })
         );
+
+        endpoints = mkOption {
+          description = "Resolved endpoint catalogue, bindings, and dependencies for this service.";
+          type = raw;
+          default = { };
+        };
 
       }
     );

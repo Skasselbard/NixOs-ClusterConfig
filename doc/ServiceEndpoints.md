@@ -1,7 +1,9 @@
 # Service Endpoints
 
-> **Status:** design draft. Endpoints are not implemented yet. They replace `serviceAddresses`
-> and are written before the implementation so the contract can be reviewed on its own.
+> **Status:** design draft. Phase 3 endpoint types, exposure, serving-node resolution,
+> targets, binds, and dependency bindings are implemented. Per-endpoint names are
+> computed; `network.names` aggregation and name providers remain Phase 4 work. The
+> endpoint contract still replaces `serviceAddresses` in the final migration phase.
 
 An **endpoint** is the addressable surface a service offers. Endpoints serve several purposes:
 

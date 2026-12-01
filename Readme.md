@@ -133,9 +133,10 @@ The flake provides these cluster config modules under `clusterConfigFlake.cluste
 
 | Module | Description |
 | --- | --- |
-| `default` | Bundle of `home-manager`, `nixos-anywhere`, `colmena`, `vms`, and the built-in address types and providers |
+| `default` | Bundle of `home-manager`, `nixos-anywhere`, `colmena`, `vms`, the built-in endpoint types, and the built-in address types and providers |
 | `addressTypes` | Built-in address types: `ip`; included through the default address-provider bundle |
-| `addressProviders` | Built-in address providers: `interface`, `match`, `bridge`, `inference`, `known`; included in `default` |
+| `addressProviders` | Built-in address providers: `interface`, `match`, `bridge`, `inference`, `known`, `reference`, `nodeAddress`, `keepalived`; included in `default` |
+| `endpointTypes` | Built-in endpoint types: `ip`, `hostname`, `unix`; included in `default` |
 | `home-manager` | Adds `homeManagerModules` option to user definitions |
 | `nixos-anywhere` | Adds `create` and `format` deployment scripts per machine |
 | `colmena` | Generates a colmena hive definition and adds the `colmena` app to the flake |

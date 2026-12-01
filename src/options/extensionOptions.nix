@@ -1,4 +1,4 @@
-{ lib, ... }:
+{ config, lib, ... }:
 
 let
 
@@ -48,6 +48,14 @@ let
   # name. The registries are kept separate because a provider is not a type.
   addressTypeOptions = import ./addressTypeOptions.nix {
     inherit lib optionTreeValueWorkaround;
+  };
+
+  endpointTypeOptions = import ./endpointTypeOptions.nix {
+    inherit lib optionTreeValueWorkaround;
+  };
+
+  endpointOptions = import ./endpointOptions.nix {
+    inherit lib;
   };
 
   # WORKAROUND for nixpkgs' `types.anything` merging option declarations.
@@ -102,6 +110,8 @@ let
     addressTypes = addressTypeOptions.addressTypes;
 
     addressProviders = addressProviderOptions.addressProviders;
+
+    endpointTypes = endpointTypeOptions.endpointTypes;
 
     cluster = {
 
@@ -223,6 +233,12 @@ let
             '';
             type = listOf str;
             default = [ ];
+          };
+
+          endpoints = mkOption {
+            description = "Endpoint catalogue and dependency declarations for this service.";
+            type = endpointOptions.registrationType config.extensions.endpointTypes;
+            default = { };
           };
 
           options = mkOption {
