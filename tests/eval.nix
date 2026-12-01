@@ -535,7 +535,7 @@ let
 
   failedNodeKeepalived =
     cluster: nodeName:
-    failed cluster.nixosConfigurations."lab-${nodeName}".config.services.keepalived;
+    failed cluster.nixosConfigurations."lab-${nodeName}".config.services.keepalived.vrrpInstances.api.priority;
 
   # Phase 2: aliases, nodeAddress, and keepalived in one cluster. The fixture
   # deliberately covers a machine target, a VM target, and a non-participating
@@ -678,6 +678,41 @@ let
     };
   };
 
+  phase2MissingNodeTargetCluster = buildCluster {
+    modules = [ modules.addressProviders.default ];
+    domain = baseDomain // {
+      clusters.lab = {
+        network.nodeAddress.missing.addresses.api = {
+          address = "primary";
+        };
+        machines.node = phase2Node;
+      };
+    };
+  };
+
+  phase2AmbiguousAliasCluster = buildCluster {
+    modules = [ modules.addressProviders.default ];
+    domain = baseDomain // {
+      clusters.lab.machines.node = node // {
+        network = {
+          interface.eth0.addresses.dup = {
+            ipv4 = {
+              address = "10.0.1.5";
+              prefixLength = 24;
+            };
+          };
+          known.addresses.dup = {
+            ipv4 = {
+              address = "10.0.1.6";
+              prefixLength = 24;
+            };
+          };
+          reference.dup.addresses.alias = { };
+        };
+      };
+    };
+  };
+
   phase2KeepalivedNoParticipantsCluster = buildCluster {
     modules = [ modules.addressProviders.default ];
     domain = baseDomain // {
@@ -764,6 +799,91 @@ let
             };
           };
         };
+      };
+    };
+  };
+
+  # External alias providers are allowed under the same null-type contract.
+  externalAliasCluster = buildCluster {
+    modules = [
+      modules.addressProviders.default
+      ({ lib, ... }: {
+        extensions.addressProviders.externalReference = {
+          type = null;
+
+          node = {
+            inputOptions = { };
+            addressOptions = { };
+
+            resolve =
+              { nodeName, providerConfig, input, resolveAddress, ... }:
+              {
+                addresses = lib.mapAttrs (
+                  _: _:
+                  resolveAddress {
+                    scope = "node";
+                    inherit nodeName;
+                    addressName = input;
+                  }
+                ) providerConfig.${input}.addresses;
+              };
+          };
+        };
+      })
+    ];
+    domain = baseDomain // {
+      clusters.lab.machines.node = node // {
+        network = {
+          interface.eth0.addresses.primary = {
+            ipv4 = {
+              address = "10.0.1.5";
+              prefixLength = 24;
+            };
+            tags = [ "external-target" ];
+          };
+          externalReference.primary.addresses.alias = {
+            tags = [ "external-alias" ];
+          };
+        };
+      };
+    };
+  };
+
+  externalAliasView =
+    externalAliasCluster.nixosConfigurations.lab-node.config.clusterConfig.clusters.this.machines.this.network.addresses.ip;
+
+  # A null-type provider that returns concrete payloads rather than alias
+  # wrappers must fail instead of becoming an untyped concrete provider.
+  invalidNullProviderCluster = buildCluster {
+    modules = [
+      modules.addressProviders.default
+      ({ ... }: {
+        extensions.addressProviders.notAlias = {
+          type = null;
+
+          node = {
+            inputOptions = null;
+            addressOptions = { };
+
+            resolve =
+              { ... }:
+              {
+                addresses = {
+                  bad = {
+                    ipv4 = {
+                      address = "10.0.1.5";
+                      prefixLength = 24;
+                    };
+                  };
+                };
+              };
+          };
+        };
+      })
+    ];
+    domain = baseDomain // {
+      clusters.lab.machines.node = node // {
+        network.notAlias.addresses.bad = { };
       };
     };
   };
@@ -1284,7 +1404,8 @@ in
       && phase2KeepalivedConfig.vrrpInstances.api.virtualRouterId == 1
       && phase2KeepalivedConfig.vrrpInstances.api.trackInterfaces == [ "eth0" ]
       && phase2KeepalivedConfig.vrrpInstances.api.noPreempt == false
-      && phase2KeepalivedConfig.vrrpInstances.api.virtualIps == [ { addr = "10.0.1.100/24"; } ]
+      && builtins.length phase2KeepalivedConfig.vrrpInstances.api.virtualIps == 1
+      && (builtins.head phase2KeepalivedConfig.vrrpInstances.api.virtualIps).addr == "10.0.1.100/24"
       && lib.hasInfix "advert_int 2" phase2KeepalivedConfig.vrrpInstances.api.extraConfig
       && lib.hasInfix "auth_pass secret" phase2KeepalivedConfig.vrrpInstances.api.extraConfig
       && phase2Cluster.nixosConfigurations.lab-cp2.config.services.keepalived.vrrpInstances.api.priority == 255
@@ -1293,10 +1414,18 @@ in
     phase2AliasMissing = failedAddress phase2MissingAliasCluster;
     phase2AliasChain = failedAddress phase2AliasChainCluster;
     phase2NodeAddressMissing = failedClusterAddress phase2MissingNodeAddressCluster "cp1";
+    phase2NodeAddressMissingNode = failedClusterAddress phase2MissingNodeTargetCluster "node";
+    phase2AmbiguousAlias = failedAddress phase2AmbiguousAliasCluster;
     phase2KeepalivedNoParticipants = failedClusterAddress phase2KeepalivedNoParticipantsCluster "node";
     phase2KeepalivedNoCluster = failedNodeKeepalived phase2KeepalivedNoClusterCluster "node";
     phase2PriorityCollision = failedNodeKeepalived phase2PriorityCollisionCluster "cp1";
     phase2VridCollision = failedClusterAddress phase2VridCollisionCluster "cp1";
+    phase2ExternalAlias =
+      externalAliasView.alias.provider == "externalReference"
+      && externalAliasView.alias.input == "primary"
+      && externalAliasView.alias.tags == [ "external-alias" ]
+      && externalAliasView.alias.ipv4.address == "10.0.1.5";
+    phase2InvalidNullProvider = failedAddress invalidNullProviderCluster;
     networkHelpers =
       (clusterLib.network.ip.payload {
         ipv4 = {

@@ -463,15 +463,15 @@ All answers below were accepted by the user on 12/1/2026.
 
 ### Tasks
 
-- [ ] Implement `reference` using `resolveAddress`.
-- [ ] Implement `nodeAddress`.
-- [ ] Implement `keepalived` node participation and cluster VIP resolution.
-- [ ] Add keepalived NixOS module contribution.
-- [ ] Add alias/payload copy and one-level target validation.
-- [ ] Add focused address-provider tests.
-- [ ] Stop after the first implementation pass and report for directional review before testing.
-- [ ] Review `concrete`: remove it from the docs if unused, or document it precisely.
-- [ ] Update docs only for accepted Phase 2 decisions.
+- [x] Implement `reference` using `resolveAddress`.
+- [x] Implement `nodeAddress`.
+- [x] Implement `keepalived` node participation and cluster VIP resolution.
+- [x] Add keepalived NixOS module contribution.
+- [x] Add alias/payload copy and one-level target validation.
+- [x] Add focused address-provider tests.
+- [x] Stop after the first implementation pass and report for directional review before testing.
+- [x] Review `concrete`: remove it from the docs if unused, or document it precisely.
+- [x] Update docs only for accepted Phase 2 decisions.
 
 ### Exit criteria
 
@@ -482,6 +482,17 @@ All answers below were accepted by the user on 12/1/2026.
 - Keepalived participation and VIP resolution are validated in both scopes.
 - No endpoint or name implementation exists yet.
 - `nix flake check` passes.
+
+**Status:** Phase 2 complete. `reference`, `nodeAddress`, and `keepalived` are
+registered in the default bundle. Alias resolution uses a concrete-only view and rejects
+alias-of-alias targets; external alias providers use the same null-type contract. Keepalived
+contributes `services.keepalived` with `enable` and `openFirewall` on participating nodes,
+validates participation in both directions, and assigns priorities/VRRP IDs deterministically.
+`nix flake check --no-build`, the focused Phase 2 tests, and `tests/tooling.sh` pass. The
+implementation phase found two keepalived bugs, both fixed: `listToAttrs` entries used
+`input` instead of `name`, and the failure fixture had to force a specific VRRP instance
+value instead of deep-forcing the whole NixOS configuration. `concrete` was removed from
+the design docs in favour of `type = null` for alias/reference providers.
 
 ## Phase 3 — Endpoints
 

@@ -2,8 +2,8 @@
 
 > **Status:** design draft. The Phase 1 providers `interface`, `match`, `bridge`, `inference`,
 > and `known` and the built-in `ip` address type are implemented. The Phase 2 alias and
-> complex providers `reference`, `nodeAddress`, and `keepalived` are implemented; their focused
-> tests are pending review.
+> complex providers `reference`, `nodeAddress`, and `keepalived` are implemented and covered
+> by the evaluation suite.
 
 An **address provider** turns a declaration into addresses. Most providers also configure the
 node as a side effect: `interface` assigns a static address, `bridge` creates a bridge and
@@ -272,7 +272,8 @@ machines.node1.network.reference.primary.addresses.public = {
   other use of a null type is supported.
 - **Resolved:** the target’s type and address payload, with `provider = "reference"` and
   `input = "<target>"`, plus the alias’s own `tags` and `intents`. The target’s `provider`,
-  `input`, `tags`, and `intents` are not copied.
+  `input`, `tags`, and `intents` are not copied. Internally `resolveAddress` returns
+  `{ type, payload; }`; the alias resolver does not copy the target’s framework metadata.
 - **One level only:** `resolveAddress` accepts only concrete providers (`interface`, `bridge`,
   `inference`, `known`, `keepalived`). A target that is another `reference` or a
   `nodeAddress` is an error. A missing target is an error listing the available names.
@@ -419,7 +420,10 @@ entries when `eval.clusterConfig` builds the current stage view.
 current `input`. Resolvers must not read `clusterConfig.network.addresses`, because that would
 make address resolution depend on its own output. `reference` and `nodeAddress` use
 `resolveAddress` for their target, which resolves only concrete providers and therefore keeps
-the graph one level deep.
+the graph one level deep. `resolveAddress` returns `{ type, payload; }`: the target entry's
+type and payload only, without the target's framework metadata. An alias resolver maps every
+declared alias name to that wrapper; the framework then adds the alias declaration's own
+`provider`, `input`, `tags`, and `intents`.
 
 Resolution is strict. For each declared input, `resolve` must return exactly the declared
 address names: missing names, extra names, and unknown payload fields are errors. For `ip`, the

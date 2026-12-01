@@ -220,9 +220,7 @@ let
         else if branch.inputOptions == null then
           [ { input = null; inputConfig = providerConfig; } ]
         else
-          map (input: { inherit input; inputConfig =
-              providerConfig.${input};
-            }) (attrNames providerConfig);
+          map (input: { inherit input; inputConfig = providerConfig.${input}; }) (attrNames providerConfig);
 
       # Resolve all declared inputs for one provider. The output is a list of
       # per-input maps so the final fold can keep the existing duplicate-name

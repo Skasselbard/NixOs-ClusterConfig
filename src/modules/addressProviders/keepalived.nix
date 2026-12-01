@@ -92,7 +92,7 @@ let
       declarations = clusterKeepalived clusterName;
       inputs = sortedNames (builtins.attrNames declarations);
       explicitMap = lib.listToAttrs (
-        map (input: { inherit input; value = declarations.${input}.virtualRouterId or null; }) inputs
+        map (input: { name = input; value = declarations.${input}.virtualRouterId or null; }) inputs
       );
       explicitValues = lib.filter (value: value != null) (lib.attrValues explicitMap);
       duplicateValues = lib.filter (
@@ -110,8 +110,8 @@ let
       throw "keepalived: not enough free virtualRouterId values for ${toString (builtins.length omitted)} input(s)"
     else
       lib.listToAttrs (
-        map (input: { inherit input; value = explicitMap.${input}; }) explicitEntries
-        ++ lib.imap0 (index: input: { inherit input; value = builtins.elemAt free index; }) omitted
+        map (input: { name = input; value = explicitMap.${input}; }) explicitEntries
+        ++ lib.imap0 (index: input: { name = input; value = builtins.elemAt free index; }) omitted
       );
 
   virtualRouterIdFor =
