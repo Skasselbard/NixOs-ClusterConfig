@@ -425,7 +425,7 @@ This document records design decisions that are not obvious from the code, in pa
 
 ## D22: References are one level
 
-**Decision:** `reference` and `nodeAddress` target concrete addresses produced by `interface`, `bridge`, `inference`, `known`, or `keepalived`. Aliases use the framework-provided `resolveAddress` helper, which accepts only providers marked `concrete = true`. Chains are not allowed, so cycles cannot form.
+**Decision:** `reference` and `nodeAddress` target concrete addresses produced by `interface`, `bridge`, `inference`, `known`, or `keepalived`. Aliases use the framework-provided `resolveAddress` helper, which accepts only providers with a registered `type`. Chains are not allowed, so cycles cannot form.
 
 **Context:** chains have limited value and cycle detection is difficult in lazy evaluation. `reference` and `nodeAddress` should still use the normal provider contract rather than a separate framework post-pass.
 
@@ -438,7 +438,10 @@ This document records design decisions that are not obvious from the code, in pa
 
 **Consequences:**
 
-- `reference` and `nodeAddress` have `concrete = false`; concrete providers default to `true`.
+- `reference` and `nodeAddress` have `type = null`; concrete providers have a registered type.
+  `type = null` is reserved for alias/reference providers; it is not a general-purpose untyped
+  provider marker.
+- External modules may implement alias providers under the same null-type contract.
 - No cycle handling is required.
 - A missing or alias target is an error.
 - An alias inherits the target’s type and payload only; `provider`, `input`, `tags`, and `intents` come from the alias declaration.

@@ -1,8 +1,9 @@
 # Address Providers
 
 > **Status:** design draft. The Phase 1 providers `interface`, `match`, `bridge`, `inference`,
-> and `known` and the built-in `ip` address type are implemented. The Phase 2 alias and complex
-> providers are still design-only.
+> and `known` and the built-in `ip` address type are implemented. The Phase 2 alias and
+> complex providers `reference`, `nodeAddress`, and `keepalived` are implemented; their focused
+> tests are pending review.
 
 An **address provider** turns a declaration into addresses. Most providers also configure the
 node as a side effect: `interface` assigns a static address, `bridge` creates a bridge and
@@ -265,8 +266,10 @@ machines.node1.network.reference.primary.addresses.public = {
 - A node reference resolves inside that node's `network` block; a cluster reference resolves
   inside the cluster's `network` block. Cross-scope lookup does not happen; use
   [`nodeAddress`](#nodeaddress) for that.
-- `reference` is a normal provider definition with `concrete = false`. Its resolver uses the
+- `reference` is a normal alias provider with `type = null`. Its resolver uses the
   framework-provided `resolveAddress` helper to resolve the target’s concrete provider.
+  External modules may implement alias providers through the same null-type contract; no
+  other use of a null type is supported.
 - **Resolved:** the target’s type and address payload, with `provider = "reference"` and
   `input = "<target>"`, plus the alias’s own `tags` and `intents`. The target’s `provider`,
   `input`, `tags`, and `intents` are not copied.
@@ -310,16 +313,23 @@ clusters.lab.network.keepalived.api = {
 
 The shared input name is what links the cluster VIP to the participating nodes.
 
-- **Input options, node:** `interface`, `priority`, `virtualRouterId`, `trackInterfaces`,
-  `nopreempt`.
-- **Input options, cluster:** `authPass`, `advertInterval`, and further VRRP settings shared
-  by the virtual router.
-- **Address options:** the VIP family payloads.
-- **Writes:** `services.keepalived.vrrpInstances.<input>` on participating nodes.
-- **Priority:** explicit, or assigned deterministically from sorted node names. Nix attribute
-  order is not source order, so declaration order is never used.
-- **Virtual router ID:** explicit per instance and in the VRRP range. It is never derived from
-  the input name or from the priority.
+- **Input options, node:** `interface` (required), `priority`, `state`, `trackInterfaces`,
+  `nopreempt`, `useVmac`, `vmacInterface`, `vmacXmitBase`, `unicastSrcIp`, `unicastPeers`,
+  `trackScripts`, and `extraConfig`. The node scope has no VIP address leaves.
+- **Input options, cluster:** `virtualRouterId`, `authPass`, `advertInterval`, and
+  `extraConfig`.
+- **Address options:** the VIP family payloads, declared only at cluster scope.
+- **Writes:** `services.keepalived.enable`, `services.keepalived.openFirewall`, and
+  `services.keepalived.vrrpInstances.<input>` on participating nodes.
+- **Priority:** explicit, or assigned deterministically from sorted participating node names.
+  Explicit values are reserved; omitted nodes receive descending free values from `255`.
+  Duplicate priorities are errors. Nix attribute order is not source order, so declaration
+  order is never used.
+- **Virtual router ID:** cluster-scoped per virtual router, explicit or assigned from sorted
+  input names in the VRRP range `1..255`. Explicit IDs are reserved; duplicates are errors.
+  It is never derived from the input name or from the priority.
+- **Tracking:** `trackInterfaces = null` defaults to the VRRP interface; an explicit empty list
+  disables tracking.
 - **Resolved:** the VIP becomes a cluster address with `provider = "keepalived"` and
   `input = "<input>"`, type `ip`. The node branch produces no address; it makes the VIP work.
 - **Validation:** a cluster `keepalived.<input>` must have at least one participating node
@@ -331,6 +341,35 @@ The shared input name is what links the cluster VIP to the participating nodes.
 first node evaluation, because participation is declared. VIP values resolve in
 `eval.clusterConfig` from the current stage. Services only consume the resulting cluster
 address. See [D18](Decisions.md#d18-keepalived-is-service-independent).
+
+The node module realizes the shared cluster input as:
+
+```nix
+services.keepalived = {
+  enable = true;
+  openFirewall = true;
+
+  vrrpInstances.<input> = {
+    interface = "...";
+    priority = 0..255;
+    virtualRouterId = 1..255;
+    trackInterfaces = [ "..." ];
+    noPreempt = false;
+    virtualIps = [ { addr = "10.0.0.100/24"; } ];
+    extraConfig = ''
+      advert_int 1
+      authentication {
+        auth_type PASS
+        auth_pass "..."
+      }
+    '';
+  };
+};
+```
+
+`openFirewall` is set by the provider because VRRP traffic is otherwise blocked by the default
+NixOS firewall. The `virtualIps` entries are generated from the cluster VIP declarations and
+are not declared separately on the node.
 
 ## `nodeAddress`
 
@@ -433,7 +472,7 @@ config.extensions.addressProviders.keepalived = {
 
 | Part | Purpose |
 | --- | --- |
-| `type` | registered address type; built-in `ip`; alias providers inherit the target type |
+| `type` | registered address type for concrete providers; `null` only for alias/reference providers, which inherit the target type |
 | `node.inputOptions` | options for one node input; default `{ }`; `null` makes node scope inputless |
 | `cluster.inputOptions` | options for one cluster input; default `{ }`; `null` makes cluster scope inputless |
 | `node.addressOptions` | options specific to one node address leaf; default `{ }` |
@@ -444,7 +483,9 @@ config.extensions.addressProviders.keepalived = {
 | `packages` | provider-root package declarations, same shape as service packages |
 
 At least one of `node` or `cluster` is required. `type` is required for concrete providers.
-`reference` and `nodeAddress` are alias providers with no fixed type.
+Alias providers use `type = null` and return `{ type, payload; }` entries from their resolvers;
+an alias may not be used for any other purpose. External modules may register alias providers
+under the same contract.
 
 Provider `packages` live at the provider root and use the same declaration contract as service
 packages: `description`, `longDescription`, `action`, `destructive`, and a

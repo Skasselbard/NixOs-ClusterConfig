@@ -529,6 +529,245 @@ let
     cluster:
     failed cluster.nixosConfigurations.lab-node.config.clusterConfig.clusters.this.machines.this.network.addresses;
 
+  failedClusterAddress =
+    cluster: nodeName:
+    failed cluster.nixosConfigurations."lab-${nodeName}".config.clusterConfig.clusters.lab.network.addresses;
+
+  failedNodeKeepalived =
+    cluster: nodeName:
+    failed cluster.nixosConfigurations."lab-${nodeName}".config.services.keepalived;
+
+  # Phase 2: aliases, nodeAddress, and keepalived in one cluster. The fixture
+  # deliberately covers a machine target, a VM target, and a non-participating
+  # node.
+  phase2Node = node // {
+    network.interface.eth0.addresses.primary = {
+      ipv4 = {
+        address = "10.0.1.5";
+        prefixLength = 24;
+      };
+      tags = [ "primary-target" ];
+    };
+  };
+
+  phase2Cluster = buildCluster {
+    modules = [ modules.addressProviders.default ];
+    domain = baseDomain // {
+      clusters.lab = {
+        network = {
+          known.addresses.clusterTarget = {
+            ipv4 = {
+              address = "10.0.1.10";
+              prefixLength = 24;
+            };
+            tags = [ "cluster-target" ];
+          };
+
+          reference.clusterTarget.addresses.clusterAlias = {
+            tags = [ "cluster-alias" ];
+            intents.visibility = "site";
+          };
+
+          nodeAddress.cp1.addresses.promoted = {
+            address = "primary";
+            tags = [ "promoted" ];
+          };
+
+          nodeAddress.vm.addresses.vmPromoted = {
+            address = "vmApi";
+          };
+
+          keepalived.api = {
+            authPass = "secret";
+            advertInterval = 2;
+            addresses.vip = {
+              ipv4 = {
+                address = "10.0.1.100";
+                prefixLength = 24;
+              };
+              tags = [ "vip" ];
+            };
+          };
+        };
+
+        machines.cp1 = phase2Node // {
+          network = {
+            interface.eth0.addresses.primary = {
+              ipv4 = {
+                address = "10.0.1.5";
+                prefixLength = 24;
+              };
+              tags = [ "primary-target" ];
+            };
+
+            reference.primary.addresses.public = {
+              tags = [ "public-alias" ];
+              intents.visibility = "public";
+            };
+
+            keepalived.api = {
+              interface = "eth0";
+              priority = 200;
+            };
+          };
+        };
+
+        machines.cp2 = node // {
+          network.keepalived.api = {
+            interface = "eth0";
+          };
+        };
+
+        machines.plain = node;
+
+        vms.vm = node // {
+          host = "cp1.lab.example.com";
+          network.interface.vmEth.addresses.vmApi = {
+            ipv4 = {
+              address = "10.0.1.30";
+              prefixLength = 24;
+            };
+          };
+        };
+      };
+    };
+  };
+
+  phase2Config = phase2Cluster.nixosConfigurations.lab-cp1.config;
+  phase2ClusterConfig = phase2Config.clusterConfig;
+  phase2ClusterView = phase2ClusterConfig.clusters.lab;
+  phase2NodeView = phase2ClusterConfig.clusters.this.machines.this.network.addresses.ip;
+  phase2KeepalivedConfig = phase2Cluster.nixosConfigurations.lab-cp1.config.services.keepalived;
+
+  phase2MissingAliasCluster = buildCluster {
+    modules = [ modules.addressProviders.default ];
+    domain = baseDomain // {
+      clusters.lab.machines.node = node // {
+        network.reference.missing.addresses.alias = { };
+      };
+    };
+  };
+
+  phase2AliasChainCluster = buildCluster {
+    modules = [ modules.addressProviders.default ];
+    domain = baseDomain // {
+      clusters.lab.machines.node = node // {
+        network = {
+          interface.eth0.addresses.primary = {
+            ipv4 = {
+              address = "10.0.1.5";
+              prefixLength = 24;
+            };
+          };
+          reference.primary.addresses.first = { };
+          reference.first.addresses.second = { };
+        };
+      };
+    };
+  };
+
+  phase2MissingNodeAddressCluster = buildCluster {
+    modules = [ modules.addressProviders.default ];
+    domain = baseDomain // {
+      clusters.lab = {
+        network.nodeAddress.cp1.addresses.api = {
+          address = "missing";
+        };
+        machines.cp1 = phase2Node;
+      };
+    };
+  };
+
+  phase2KeepalivedNoParticipantsCluster = buildCluster {
+    modules = [ modules.addressProviders.default ];
+    domain = baseDomain // {
+      clusters.lab = {
+        network.keepalived.api.addresses.vip = {
+          ipv4 = {
+            address = "10.0.1.100";
+            prefixLength = 24;
+          };
+        };
+        machines.node = node;
+      };
+    };
+  };
+
+  phase2KeepalivedNoClusterCluster = buildCluster {
+    modules = [ modules.addressProviders.default ];
+    domain = baseDomain // {
+      clusters.lab.machines.node = node // {
+        network.keepalived.api = {
+          interface = "eth0";
+        };
+      };
+    };
+  };
+
+  phase2PriorityCollisionCluster = buildCluster {
+    modules = [ modules.addressProviders.default ];
+    domain = baseDomain // {
+      clusters.lab = {
+        network.keepalived.api.addresses.vip = {
+          ipv4 = {
+            address = "10.0.1.100";
+            prefixLength = 24;
+          };
+        };
+        machines.cp1 = node // {
+          network.keepalived.api = {
+            interface = "eth0";
+            priority = 200;
+          };
+        };
+        machines.cp2 = node // {
+          network.keepalived.api = {
+            interface = "eth0";
+            priority = 200;
+          };
+        };
+      };
+    };
+  };
+
+  phase2VridCollisionCluster = buildCluster {
+    modules = [ modules.addressProviders.default ];
+    domain = baseDomain // {
+      clusters.lab = {
+        network = {
+          keepalived.api = {
+            virtualRouterId = 10;
+            addresses.vip = {
+              ipv4 = {
+                address = "10.0.1.100";
+                prefixLength = 24;
+              };
+            };
+          };
+          keepalived.other = {
+            virtualRouterId = 10;
+            addresses.other = {
+              ipv4 = {
+                address = "10.0.1.101";
+                prefixLength = 24;
+              };
+            };
+          };
+        };
+        machines.cp1 = node // {
+          network = {
+            keepalived.api = {
+              interface = "eth0";
+            };
+            keepalived.other = {
+              interface = "eth0";
+            };
+          };
+        };
+      };
+    };
+  };
+
   # IPv4 and IPv6 candidates for CIDR-prefix and index selection tests.
   cidrNode = node // {
     nixosModules = node.nixosModules ++ [
@@ -1013,6 +1252,51 @@ in
       && addressCluster.extensions.addressTypes.ip.resolvedOptions ? ipv4
       && addressCluster.extensions.addressTypes.ip.resolvedOptions ? ipv6;
     unregisteredAddressType = failed unregisteredTypeCluster.nixosConfigurations;
+    phase2Aliases =
+      phase2ClusterView.network.addresses.ip.clusterAlias.provider == "reference"
+      && phase2ClusterView.network.addresses.ip.clusterAlias.input == "clusterTarget"
+      && phase2ClusterView.network.addresses.ip.clusterAlias.tags == [ "cluster-alias" ]
+      && phase2ClusterView.network.addresses.ip.clusterAlias.intents.visibility == "site"
+      && phase2ClusterView.network.addresses.ip.clusterAlias.ipv4.address == "10.0.1.10"
+      && phase2NodeView.public.provider == "reference"
+      && phase2NodeView.public.input == "primary"
+      && phase2NodeView.public.tags == [ "public-alias" ]
+      && phase2NodeView.public.intents.visibility == "public"
+      && phase2NodeView.public.ipv4.address == "10.0.1.5";
+    phase2NodeAddress =
+      phase2ClusterView.network.addresses.ip.promoted.provider == "nodeAddress"
+      && phase2ClusterView.network.addresses.ip.promoted.input == "cp1"
+      && phase2ClusterView.network.addresses.ip.promoted.tags == [ "promoted" ]
+      && phase2ClusterView.network.addresses.ip.promoted.intents.visibility == "cluster"
+      && phase2ClusterView.network.addresses.ip.promoted.ipv4.address == "10.0.1.5"
+      && phase2ClusterView.network.addresses.ip.vmPromoted.provider == "nodeAddress"
+      && phase2ClusterView.network.addresses.ip.vmPromoted.input == "vm"
+      && phase2ClusterView.network.addresses.ip.vmPromoted.ipv4.address == "10.0.1.30";
+    phase2Keepalived =
+      phase2ClusterView.network.addresses.ip.vip.provider == "keepalived"
+      && phase2ClusterView.network.addresses.ip.vip.input == "api"
+      && phase2ClusterView.network.addresses.ip.vip.tags == [ "vip" ]
+      && phase2ClusterView.network.addresses.ip.vip.ipv4.address == "10.0.1.100"
+      && phase2KeepalivedConfig.enable
+      && phase2KeepalivedConfig.openFirewall
+      && phase2KeepalivedConfig.vrrpInstances.api.interface == "eth0"
+      && phase2KeepalivedConfig.vrrpInstances.api.priority == 200
+      && phase2KeepalivedConfig.vrrpInstances.api.virtualRouterId == 1
+      && phase2KeepalivedConfig.vrrpInstances.api.trackInterfaces == [ "eth0" ]
+      && phase2KeepalivedConfig.vrrpInstances.api.noPreempt == false
+      && phase2KeepalivedConfig.vrrpInstances.api.virtualIps == [ { addr = "10.0.1.100/24"; } ]
+      && lib.hasInfix "advert_int 2" phase2KeepalivedConfig.vrrpInstances.api.extraConfig
+      && lib.hasInfix "auth_pass secret" phase2KeepalivedConfig.vrrpInstances.api.extraConfig
+      && phase2Cluster.nixosConfigurations.lab-cp2.config.services.keepalived.vrrpInstances.api.priority == 255
+      && phase2Cluster.nixosConfigurations.lab-cp2.config.services.keepalived.vrrpInstances.api.virtualRouterId == 1
+      && !phase2Cluster.nixosConfigurations.lab-plain.config.services.keepalived.enable;
+    phase2AliasMissing = failedAddress phase2MissingAliasCluster;
+    phase2AliasChain = failedAddress phase2AliasChainCluster;
+    phase2NodeAddressMissing = failedClusterAddress phase2MissingNodeAddressCluster "cp1";
+    phase2KeepalivedNoParticipants = failedClusterAddress phase2KeepalivedNoParticipantsCluster "node";
+    phase2KeepalivedNoCluster = failedNodeKeepalived phase2KeepalivedNoClusterCluster "node";
+    phase2PriorityCollision = failedNodeKeepalived phase2PriorityCollisionCluster "cp1";
+    phase2VridCollision = failedClusterAddress phase2VridCollisionCluster "cp1";
     networkHelpers =
       (clusterLib.network.ip.payload {
         ipv4 = {

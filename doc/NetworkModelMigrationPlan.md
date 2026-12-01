@@ -388,6 +388,79 @@ changes.
 12. Which tests are required for aliases, `nodeAddress`, keepalived participation,
     priorities, VRRP IDs, and missing/ambiguous targets?
 
+All answers below were accepted by the user on 12/1/2026.
+
+1. **Answer:** `resolveAddress` returns the resolved target entry's type and payload only:
+   `{ type = "<type>"; payload = { ... }; }`. It does not return the target's framework
+   metadata or the target provider's whole `{ addresses = ...; }` result. Alias resolvers
+   copy this wrapper under their own declared address names; the framework then adds the
+   alias's own `provider`, `input`, `tags`, and `intents`. Lookup uses an internal
+   concrete-only resolved view, not the full alias-inclusive view. Reading the full view
+   from inside a resolver would force the view that is still being built and recurse.
+2. **Answer:** `provider.type == null` marks an alias/reference provider. `type` is
+   otherwise required for concrete providers. External modules may implement their own
+   alias providers using the same contract; the null type is not available for concrete or
+   other non-alias providers. `concrete` is not added and will be removed from the design
+   docs after this phase.
+3. **Answer:** `resolveAddress` validates `nodeName` for node scope, resolves the target
+   node through the machine/VM namespace, reads the target network declarations from
+   `config.domain`, resolves the target scope's concrete providers, and requires exactly
+   one result. Missing node, missing address, ambiguous address, and alias-of-alias
+   targets produce explicit errors naming the scope, node, target, and available concrete
+   names. Alias targets are excluded from the concrete view.
+4. **Answer:** `reference` has node and cluster branches, input is the target address name,
+   and address leaves have no payload options. A declaration such as
+   `network.reference.primary.addresses.public` resolves to the target type/payload with
+   `provider = "reference"`, `input = "primary"`, and the alias leaf's own `tags` and
+   `intents`.
+5. **Answer:** `nodeAddress` is cluster-only. Its input is a node name, machine and VM names
+   share the node namespace, and each leaf has an `address` option naming a concrete node
+   address. The cluster entry copies the target type/payload and uses
+   `provider = "nodeAddress"`, `input = "<node>"`, with its own tags and intents; visibility
+   defaults to `"cluster"`.
+6. **Answer:** Node `keepalived.<input>` supports `interface` (required), `priority`,
+   `state`, `trackInterfaces`, `nopreempt`, `useVmac`, `vmacInterface`, `vmacXmitBase`,
+   `unicastSrcIp`, `unicastPeers`, `trackScripts`, and `extraConfig`. The node scope has no
+   VIP addresses. Cluster `keepalived.<input>` supports `virtualRouterId`, `authPass`,
+   `advertInterval`, `extraConfig`, and `addresses.<name>` with the `ip` payload, tags, and
+   intents.
+7. **Answer:** Priorities are per virtual-router input. Participating node names are sorted
+   lexicographically; explicit priorities (range 0..255) are reserved and omitted nodes
+   receive descending free values from 255. Duplicate or exhausted priorities are errors.
+   Virtual-router IDs are cluster-scoped per virtual router, valid 1..255. Explicit IDs are
+   reserved; omitted IDs are assigned deterministically from sorted input names. Duplicate
+   explicit IDs are errors. `trackInterfaces = null` defaults to `[ interface ]`; explicit
+   `[]` disables tracking. `authPass = null` emits no authentication block;
+   `advertInterval` defaults to 1.
+8. **Answer:** Participation modules are added during the existing provider-module cluster
+   transformation, before the first node evaluation. VIPs resolve in `eval.clusterConfig`
+   from the current stage. The callback shapes stay unchanged:
+   `node.modules = { clusterConfig, nodeName, providerConfig, input }`,
+   `node.resolve = { clusterConfig, nodeName, nodeConfig, providerConfig, input, resolveAddress }`,
+   and `cluster.resolve = { clusterConfig, providerConfig, input, resolveAddress }`.
+   The built-in keepalived provider deliberately uses the framework escape hatch of
+   reading raw declarations from the module-level `config.domain`; it does not read the
+   recursive resolved address view. Node participation without a cluster VIP and a cluster
+   VIP without participants are both errors.
+9. **Answer:** On participating nodes the provider writes
+   `services.keepalived.enable = true`, `services.keepalived.openFirewall = true`, and
+   `services.keepalived.vrrpInstances.<input>` with `interface`, `priority`,
+   `virtualRouterId`, `trackInterfaces`, `noPreempt`, generated `virtualIps` entries of the
+   form `{ addr = "address/prefix"; }`, and `extraConfig` containing `advert_int` and the
+   optional `authentication` block. These are NixOS realization options, not a cluster
+   service. The cluster declaration remains under `clusters.<c>.network.keepalived`.
+10. **Answer:** No additional package work is needed. The Phase 1 provider-root package
+    mechanism already applies to alias and complex providers; the built-in providers in
+    this phase expose no packages.
+11. **Answer:** Remove `concrete` from the docs. Document `type = null` as reserved for
+    alias/reference providers, state that concrete providers require a registered type,
+    and state that external alias providers are allowed only under the same contract.
+12. **Answer:** Tests must cover `reference` in both scopes and payload-only copying,
+    `nodeAddress` for machines and VMs, alias-of-alias and missing/ambiguous targets,
+    keepalived participation and VIP resolution in both directions, generated NixOS
+    keepalived options, auto and explicit priorities, auto and explicit VRRP IDs, range and
+    collision errors, and the absence of endpoint/name implementation.
+
 ### Tasks
 
 - [ ] Implement `reference` using `resolveAddress`.

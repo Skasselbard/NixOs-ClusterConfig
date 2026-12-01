@@ -1,9 +1,11 @@
 # Framework-internal address resolver.
 #
-# Providers return only type-defined payloads. This module owns strict name
-# matching, type validation delegation, metadata assembly, uniqueness, and the
-# one-level `resolveAddress` helper. It is intentionally not exported through
-# clusterlib: provider code must use the resolver passed into its callbacks.
+# Concrete providers return only type-defined payloads. Alias providers have
+# `type = null` and return { type, payload; } entries from `resolveAddress`.
+# This module owns strict name matching, type validation delegation, metadata
+# assembly, uniqueness, and the one-level alias target lookup. It is
+# intentionally not exported through clusterlib: provider code must use the
+# resolver passed into its callbacks.
 { lib }:
 
 let
@@ -43,7 +45,7 @@ let
     else if (cluster.vms or { }) ? ${nodeName} then
       cluster.vms.${nodeName}
     else
-      throw "node '${nodeName}' does not exist in cluster '${clusterName}'";
+      throw "resolveAddress: node '${nodeName}' does not exist in cluster '${clusterName}'";
 
   resolveScope =
     {
@@ -57,6 +59,11 @@ let
     }:
     let
       providers = config.extensions.addressProviders;
+
+      # `type = null` is the alias marker. Concrete providers always have a
+      # registered type; aliases inherit the target entry's type per address.
+      concreteProviderNames = filter (name: providers.${name}.type != null) (providerNames config);
+      aliasProviderNames = filter (name: providers.${name}.type == null) (providerNames config);
 
       normalizePayload =
         { providerName, type, name, payload }:
@@ -142,17 +149,8 @@ let
           resolvedNames = sortedNames (attrNames resolvedAddresses);
           missing = filter (name: !(elem name resolvedNames)) declaredNames;
           extra = filter (name: !(elem name declaredNames)) resolvedNames;
-        in
-        if declaredNames == [ ] && resolvedNames == [ ] then
-          { }
-        else if provider.type == null then
-          throw "address provider '${providerName}' does not declare a type"
-        else if missing != [ ] then
-          throw "address provider '${providerName}' did not resolve declared address(es): ${lib.concatStringsSep ", " missing}"
-        else if extra != [ ] then
-          throw "address provider '${providerName}' resolved undeclared address(es): ${lib.concatStringsSep ", " extra}"
-        else
-          attrsets.mapAttrs (
+
+          entryFor =
             name: payload:
             {
               type = provider.type;
@@ -163,41 +161,166 @@ let
                 }
                 // metadata declared.${name}
                 // normalizePayload {
-                  inherit providerName name payload;
+                  inherit providerName name;
                   type = provider.type;
+                  inherit payload;
                 };
-            }
-          ) resolvedAddresses;
+            };
+
+          # Alias resolvers return the wrapper produced by `resolveAddress`.
+          # Enforce that wrapper here so alias providers cannot accidentally
+          # return a concrete payload or an untyped entry.
+          aliasEntryFor =
+            name: entry:
+            let
+              fields = if isAttrs entry then sortedNames (attrNames entry) else [ ];
+            in
+            if !(isAttrs entry) || fields != [ "payload" "type" ] then
+              throw "address provider '${providerName}' is an alias and must resolve each address to { type, payload; }"
+            else if !(builtins.isString entry.type) || entry.type == "" then
+              throw "address provider '${providerName}' resolved alias '${name}' without a non-empty type"
+            else
+              {
+                type = entry.type;
+                value =
+                  {
+                    provider = providerName;
+                    inherit input;
+                  }
+                  // metadata declared.${name}
+                  // normalizePayload {
+                    inherit providerName name;
+                    type = entry.type;
+                    payload = entry.payload;
+                  };
+              };
+        in
+        if declaredNames == [ ] && resolvedNames == [ ] then
+          { }
+        else if missing != [ ] then
+          throw "address provider '${providerName}' did not resolve declared address(es): ${lib.concatStringsSep ", " missing}"
+        else if extra != [ ] then
+          throw "address provider '${providerName}' resolved undeclared address(es): ${lib.concatStringsSep ", " extra}"
+        else if provider.type == null then
+          attrsets.mapAttrs aliasEntryFor resolvedAddresses
+        else
+          attrsets.mapAttrs entryFor resolvedAddresses;
 
       # Every declared input produces exactly one resolver invocation. An
       # inputless provider has the single synthetic input `null`.
       inputsFor =
-        providerName:
+        { providerName, targetScope, targetNetwork }:
         let
           provider = providers.${providerName};
-          branch = provider.${scope} or null;
-          providerConfig = network.${providerName} or { };
+          branch = provider.${targetScope} or null;
+          providerConfig = targetNetwork.${providerName} or { };
         in
         if branch == null then
           [ ]
         else if branch.inputOptions == null then
           [ { input = null; inputConfig = providerConfig; } ]
         else
-          map (input: { inherit input; inputConfig = providerConfig.${input}; }) (attrNames providerConfig);
+          map (input: { inherit input; inputConfig =
+              providerConfig.${input};
+            }) (attrNames providerConfig);
 
-      # Alias support is deliberately one level deep: the target must be found
-      # unambiguously and is resolved by its own concrete provider.
+      # Resolve all declared inputs for one provider. The output is a list of
+      # per-input maps so the final fold can keep the existing duplicate-name
+      # diagnostics.
+      resolveProviderEntries =
+        {
+          providerName,
+          targetScope,
+          targetNetwork,
+          targetNodeName ? null,
+          targetNodeConfig ? null,
+        }:
+        map (
+          inputInfo:
+          callResolve {
+            scope = targetScope;
+            inherit providerName;
+            providerConfig = targetNetwork.${providerName} or { };
+            inherit (inputInfo) input;
+            declared = inputInfo.inputConfig.addresses or { };
+            nodeName = targetNodeName;
+            nodeConfig = targetNodeConfig;
+            inherit resolveAddress;
+          }
+        ) (inputsFor { inherit providerName targetScope; targetNetwork = targetNetwork; });
+
+      # The concrete-only view is safe to read from an alias resolver. It
+      # never contains an alias provider, so resolving an alias cannot force
+      # the view that contains that alias.
+      concreteEntriesFor =
+        {
+          targetScope,
+          targetNetwork,
+          targetNodeName ? null,
+          targetNodeConfig ? null,
+        }:
+        lib.concatMap (
+          providerName:
+          resolveProviderEntries {
+            inherit providerName targetScope targetNetwork targetNodeName targetNodeConfig;
+          }
+        ) concreteProviderNames;
+
+      # Build a name -> resolved-entry map for a concrete view and reject
+      # duplicate concrete names while doing so.
+      concreteIndexFor =
+        {
+          targetScope,
+          targetNetwork,
+          targetNodeName ? null,
+          targetNodeConfig ? null,
+          targetLabel,
+        }:
+        let
+          entries = concreteEntriesFor {
+            inherit targetScope targetNetwork targetNodeName targetNodeConfig;
+          };
+        in
+        lib.foldl' (
+          state: entryGroup:
+          attrsets.foldlAttrs (
+            state: name: entry:
+            if state ? ${name} then
+              throw "resolveAddress: duplicate concrete address '${name}' in ${targetLabel}"
+            else
+              state // { ${name} = entry; }
+          ) state entryGroup
+        ) { } entries;
+
+      # Alias declarations are checked only for diagnostics. They are not
+      # resolved by `resolveAddress`; aliases cannot target aliases.
+      aliasDeclaredNamesFor =
+        {
+          targetScope,
+          targetNetwork,
+        }:
+        lib.concatMap (
+          providerName:
+          lib.concatMap (
+            inputInfo: attrNames (inputInfo.inputConfig.addresses or { })
+          ) (inputsFor { inherit providerName targetScope targetNetwork; })
+        ) aliasProviderNames;
+
+      payloadOf = entry: builtins.removeAttrs entry.value [ "provider" "input" "tags" "intents" ];
+
+      # Alias target lookup. A node target can be a machine or VM; the target
+      # scope's concrete providers are resolved on demand, never the full
+      # alias-inclusive view.
       resolveAddress =
         { scope, nodeName ? null, addressName }:
         let
           targetScope = scope;
-
           targetNodeName =
             if targetScope == "node" then
-              if targetNodeName == null then
+              if nodeName == null then
                 throw "resolveAddress: nodeName is required for node scope"
               else
-                targetNodeName
+                nodeName
             else
               null;
           targetNodeDefinition =
@@ -215,59 +338,53 @@ let
               targetNodeDefinition.nixosConfiguration.config
             else
               null;
-          candidates = lib.concatMap (
-            providerName:
-            let
-              provider = providers.${providerName};
-              branch = provider.${targetScope} or null;
-              providerConfig = targetNetwork.${providerName} or { };
-              inputs =
-                if branch == null then
-                  [ ]
-                else if branch.inputOptions == null then
-                  [ { input = null; inputConfig = providerConfig; } ]
-                else
-                  map (input: { inherit input; inputConfig = providerConfig.${input}; }) (attrNames providerConfig);
-              matches = filter (candidate: (candidate.inputConfig.addresses or { }) ? ${addressName}) inputs;
-            in
-            if branch == null then
-              [ ]
+          targetLabel =
+            if targetScope == "node" then
+              "node '${targetNodeName}' in cluster '${clusterName}'"
             else
-              map (candidate: candidate // { inherit providerName providerConfig; }) matches
-          ) (providerNames config);
+              "cluster '${clusterName}'";
+          targetEntries = concreteIndexFor {
+            inherit targetScope targetNetwork targetNodeName targetNodeConfig targetLabel;
+          };
+          aliasNames = aliasDeclaredNamesFor { inherit targetScope targetNetwork; };
+          available = sortedNames (attrNames targetEntries);
         in
-        if builtins.length candidates != 1 then
-          throw "resolveAddress: expected exactly one address '${addressName}' in ${targetScope} scope, found ${toString (builtins.length candidates)}"
-        else
+        if targetEntries ? ${addressName} && elem addressName aliasNames then
+          throw "resolveAddress: address '${addressName}' in ${targetLabel} is ambiguous between a concrete provider and an alias"
+        else if targetEntries ? ${addressName} then
           let
-            candidate = builtins.head candidates;
-            entries = callResolve {
-              scope = targetScope;
-              inherit (candidate) providerName providerConfig input;
-              declared = candidate.inputConfig.addresses or { };
-              nodeName = targetNodeName;
-              nodeConfig = targetNodeConfig;
-              inherit resolveAddress;
-            };
+            entry = targetEntries.${addressName};
           in
-          entries.${addressName}.value;
+          {
+            inherit (entry) type;
+            payload = payloadOf entry;
+          }
+        else if elem addressName aliasNames then
+          throw "resolveAddress: address '${addressName}' in ${targetLabel} is provided by an alias and cannot be used as an alias target"
+        else
+          throw "resolveAddress: no concrete address '${addressName}' in ${targetLabel}; available concrete addresses: ${
+            if available == [ ] then "none" else lib.concatStringsSep ", " available
+          }";
 
     in
     let
-      allEntries = lib.concatMap (
+      currentConcreteEntries = concreteEntriesFor {
+        targetScope = scope;
+        targetNetwork = network;
+        targetNodeName = nodeName;
+        targetNodeConfig = nodeConfig;
+      };
+      currentAliasEntries = lib.concatMap (
         providerName:
-        map (
-          inputInfo:
-          callResolve {
-            inherit scope providerName;
-            providerConfig = network.${providerName} or { };
-            inherit (inputInfo) input;
-            declared = inputInfo.inputConfig.addresses or { };
-            inherit nodeName nodeConfig;
-            inherit resolveAddress;
-          }
-        ) (inputsFor providerName)
-      ) (providerNames config);
+        resolveProviderEntries {
+          inherit providerName;
+          targetScope = scope;
+          targetNetwork = network;
+          targetNodeName = nodeName;
+          targetNodeConfig = nodeConfig;
+        }
+      ) aliasProviderNames;
+      allEntries = currentConcreteEntries ++ currentAliasEntries;
     in
     # Address names are unique across providers, inputs, and types in one
     # scope. The type is the first key of the resolved view.

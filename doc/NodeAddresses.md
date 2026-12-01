@@ -240,14 +240,17 @@ Two providers read other addresses instead of producing one from configuration:
   cluster scope. It adds no load balancing or failover.
 
 References are **one level only**: the target must be an address produced by a concrete
-provider (`interface`, `bridge`, `inference`, `known`, `keepalived`). A reference inherits the
+provider (`interface`, `bridge`, `inference`, `known`, `keepalived`). Alias providers have
+`type = null`; concrete providers have a registered type. External modules may implement their
+own alias providers under the same contract. A reference inherits the
 target's type and copies the target's **address payload**; it adds its own `provider`, `input`,
 `tags`, and `intents`. It does not copy the target's framework metadata and does not
 re-resolve or create a different address. `reference` and `nodeAddress` are ordinary alias
-providers; they use the framework-provided `resolveAddress` helper, which accepts only
-concrete providers. Chains are not part of the model, so a cycle cannot form and no cycle
-detection is required. This keeps alias-of-alias indirection out of the configuration; if two
-names are needed, both reference the concrete address.
+providers; they use the framework-provided `resolveAddress` helper, which copies from a
+concrete-only resolved view and therefore accepts only concrete providers. Chains are not part
+of the model, so a cycle cannot form and no cycle detection is required. This keeps
+alias-of-alias indirection out of the configuration; if two names are needed, both reference
+the concrete address.
 
 ## Resolution
 

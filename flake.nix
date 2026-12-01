@@ -124,6 +124,9 @@
               self.clusterConfigModules.addressProviders.bridge
               self.clusterConfigModules.addressProviders.inference
               self.clusterConfigModules.addressProviders.known
+              self.clusterConfigModules.addressProviders.reference
+              self.clusterConfigModules.addressProviders.nodeAddress
+              self.clusterConfigModules.addressProviders.keepalived
             ];
           };
 
@@ -132,6 +135,9 @@
           bridge.imports = [ "${self}/src/modules/addressProviders/bridge.nix" ];
           inference.imports = [ "${self}/src/modules/addressProviders/inference.nix" ];
           known.imports = [ "${self}/src/modules/addressProviders/known.nix" ];
+          reference.imports = [ "${self}/src/modules/addressProviders/reference.nix" ];
+          nodeAddress.imports = [ "${self}/src/modules/addressProviders/nodeAddress.nix" ];
+          keepalived.imports = [ "${self}/src/modules/addressProviders/keepalived.nix" ];
         };
 
         # Imports a selection of useful deployment modules
