@@ -566,7 +566,6 @@ let
 
             exposes.hostname.db = {
               required = false;
-              hostname = "db.example.com";
               aliases = [ "db-read.example.com" ];
               port = 5432;
             };
@@ -596,7 +595,9 @@ let
           endpoints.exposes.ip.api = {
             address = { node = "primary"; };
           };
-          endpoints.exposes.hostname.db = { };
+          endpoints.exposes.hostname.db = {
+            hostname = "db.example.com";
+          };
         };
       };
     };
@@ -995,6 +996,32 @@ let
   phase3WantsMissingView =
     phase3WantsMissingProducerCluster.nixosConfigurations.lab-node.config.clusterConfig.clusters.lab.services.consumer.endpoints;
 
+
+
+  phase3MissingHostnameCluster = buildCluster {
+    modules = [
+      modules.addressProviders.default
+      modules.endpointTypes.default
+      ({ ... }: {
+        extensions.clusterServices.demo = {
+          defaultModule = { };
+          endpoints.exposes.hostname.db = {
+            required = true;
+            port = 5432;
+          };
+        };
+      })
+    ];
+    domain = baseDomain // {
+      clusters.lab = {
+        machines.node = node;
+        services.demo = {
+          selectors = [ (filters.machineName "node") ];
+          endpoints.exposes.hostname.db = { };
+        };
+      };
+    };
+  };
 
 
   phase3RequiredMissingCluster = buildCluster {
@@ -1996,6 +2023,7 @@ in
       && failed phase3UnselectedRoleCluster.nixosConfigurations.lab-cp1.config.clusterConfig.clusters.lab.network.endpoints
       && failed phase3InvalidLocalBindCluster.nixosConfigurations.lab-node.config.clusterConfig.clusters.lab.network.endpoints
       && failed phase3NoServingCluster.nixosConfigurations.lab-node.config.clusterConfig.clusters.lab.network.endpoints
+      && failed phase3MissingHostnameCluster.nixosConfigurations.lab-node.config.clusterConfig.clusters.lab.network.endpoints
       && failed phase3MissingProducerCluster.nixosConfigurations.lab-node.config.clusterConfig.clusters.lab.services.consumer.endpoints;
     phase3WantsMissing = phase3WantsMissingView.wants.cache == null;
     phase3LocalBind =

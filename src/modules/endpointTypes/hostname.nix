@@ -43,13 +43,12 @@ in
   config.extensions.endpointTypes.hostname = {
     expose = {
       options = {
-        registration = {
+        registration = { };
+        declaration = {
           hostname = mkOption {
             description = "Literal hostname managed outside ClusterConfig.";
             type = str;
           };
-        };
-        declaration = {
           bind = mkOption {
             description = "Local listener bind; only any or loopback is allowed.";
             type = enum [ "any" "loopback" ];

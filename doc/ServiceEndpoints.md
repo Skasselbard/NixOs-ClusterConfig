@@ -274,7 +274,6 @@ DHCP/DDNS-fed DNS server, or another system).
 ```nix
 exposes.hostname.db = {
   required = true;
-  hostname = "db.example.com";
   aliases = [ "db-read.example.com" ];
   protocol = "tcp";
   port = 5432;
@@ -284,11 +283,12 @@ exposes.hostname.db = {
 ```nix
 # cluster declaration
 services.database.endpoints.exposes.hostname.db = {
+  hostname = "db.example.com";
   bind = "loopback"; # optional; default "any"
 };
 ```
 
-- `hostname` and `port` are required shared settings.
+- `hostname` is a required declaration and `port` is a required shared setting.
 - `aliases` is optional and literal.
 - `address`, `name`, and `path` are forbidden.
 - `bind` is a cluster declaration with default `"any"` and accepts only `"any"` or `"loopback"`.
@@ -301,7 +301,7 @@ services.database.endpoints.exposes.hostname.db = {
 
 | `hostname` field | Registration | Cluster declaration |
 | --- | --- | --- |
-| `hostname` | yes, required | no |
+| `hostname` | no | yes, required |
 | `aliases` | optional | override |
 | `protocol` | default | override |
 | `port` | yes, required | override |

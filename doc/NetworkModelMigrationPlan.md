@@ -581,7 +581,7 @@ changes.
    Unknown types and names have no option path.
 4. **Built-in schemas:** `ip` has required `address` and optional `bind`
    declarations, shared `name`, `protocol`, `scheme`, and nullable `port`;
-   `hostname` has required registration `hostname`, shared `aliases`, `protocol`,
+   `hostname` has required declaration `hostname`, shared `aliases`, `protocol`,
    and required `port`, and a declaration `bind` limited to `any` or `loopback`;
    `unix` has a required shared `path` and no address, name, bind, port, or
    protocol. Framework common fields are `required`, `description`,
@@ -689,11 +689,13 @@ changes.
 
 **Status:** Phase 3 complete. Endpoint types, built-in `ip`/`hostname`/`unix`
 registrations, generated service options, serving-role resolution, target/bind
-validation, `network.endpoints`, and dependency envelopes are implemented.
-`network.names` and name-provider filtering remain deferred to Phase 4. The first
-implementation pass required fixes for endpoint declaration path generation, bind
-selector handling when nullable option defaults are present, and endpoint error
-messages using the type-defined `name` option instead of the endpoint identity.
+validation, `network.endpoints`, and dependency envelopes are implemented. The
+literal `hostname` value is a cluster declaration; the service registration owns
+the endpoint contract and shared defaults. `network.names` and name-provider
+filtering remain deferred to Phase 4. The first implementation pass required
+fixes for endpoint declaration path generation, bind selector handling when
+nullable option defaults are present, and endpoint error messages using the
+type-defined `name` option instead of the endpoint identity.
 `nix flake check --no-build` and the focused endpoint fixtures pass.
 
 ## Phase 4 — Name provisioning
