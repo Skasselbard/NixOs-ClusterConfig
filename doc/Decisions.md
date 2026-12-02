@@ -640,6 +640,7 @@ Mixed local and non-local targets on one node are an error because one bind cann
 - Custom endpoint documentation is an extension example, not a built-in type.
 - Endpoint type definitions are evaluated before service endpoint options are generated.
 - Endpoint types can return targets, names, arbitrary per-node `nodeData`, and an optional `visibility` fallback.
+- Endpoint types declare whether returned names are managed through `expose.names.managed`.
 - The framework validates `nodeData` keys and entry completeness; endpoint types own target, bind, and visibility-fallback validation.
 - The resolved endpoint exposes the effective visibility as `intents.visibility`.
 
@@ -666,7 +667,7 @@ Mixed local and non-local targets on one node are an error because one bind cann
 
 ## D33: Name aggregates are typed and complete
 
-**Decision:** names are aggregated as `network.names.<nameType>.<fqdn>`. Name types are registered under `extensions.nameTypes.<type>` and define only the type-specific flat fields of a name entry. The framework adds `managed` to name entries; the aggregate adds `visibility`, `endpoints`, and `addresses`. The aggregate is a complete flat list of canonical names, aliases, and standalone aliases. Canonical entries keep `aliases` as navigation references; alias entries carry `aliasOf`. Name providers process the managed flat list and ignore the `aliases` field, so each FQDN is realized once.
+**Decision:** names are aggregated as `network.names.<nameType>.<fqdn>`. Name types are registered under `extensions.nameTypes.<type>` and define only the type-specific flat fields of a name entry. Endpoint resolution adds `managed`, `visibility`, and `addresses` to endpoint-level name entries; the aggregate merges those fields and adds `endpoints` containing full resolved endpoint objects. The aggregate is a complete flat list of canonical names, aliases, and standalone aliases. Canonical entries keep `aliases` as navigation references; alias entries carry `aliasOf`. Name providers process the managed flat list and ignore the `aliases` field, so each FQDN is realized once.
 
 **Context:** a canonical-only list hid aliases, while expanding aliases from canonical entries duplicated realization and made provider filters inconsistent. Name-specific fields differ by type; a Unix socket name need not have aliases.
 
@@ -681,7 +682,8 @@ Mixed local and non-local targets on one node are an error because one bind cann
 
 - `network.names.dns` is the current aggregate.
 - Name entries are flat; name type options define only type-specific fields.
-- `managed` is a framework field; `visibility`, `endpoints`, and `addresses` are aggregate metadata.
+- `managed` is a framework field; `visibility` and `addresses` are endpoint-name framework fields; `endpoints` is aggregate-only.
+- Endpoint-level name entries carry type-specific fields plus `managed`, `visibility`, and `addresses`; they do not carry `endpoints`. The aggregate adds `endpoints` as full resolved endpoint objects, so consumers do not have to resolve a path.
 - `visibility` is derived from the effective endpoint visibility: an explicit endpoint `intents.visibility` wins, otherwise the endpoint type supplies the fallback (`ip` minimum target address visibility, `hostname` `"cluster"`, `unix` `"node"`, extension default `"cluster"`).
 - `addresses` contains target addresses, never per-node bind values.
 - Name providers receive alias entries and the complete **managed** aggregate entry directly; unmanaged entries are excluded before filtering.
@@ -716,7 +718,7 @@ Mixed local and non-local targets on one node are an error because one bind cann
 
 ## D35: Name types are extension types
 
-**Decision:** name types are registered under `extensions.nameTypes.<type>`. A name type defines only the type-specific flat option schema for name entries of that type. Built-in `dns` defines `canonical`, `aliases`, and `aliasOf`; a future type may define different fields or none. The framework adds `managed` to entries, and the name aggregate adds `visibility`, `endpoints`, and `addresses`. `network.names.<nameType>` and `names.provide.<nameType>` exist only for registered name types.
+**Decision:** name types are registered under `extensions.nameTypes.<type>`. A name type defines only the type-specific flat option schema for name entries of that type, plus an optional FQDN validator. Built-in `dns` defines `canonical`, `aliases`, and `aliasOf`; a future type may define different fields or none. Endpoint types declare whether their names are managed through `expose.names.managed`; the framework adds `managed` to entries, and the name aggregate adds `visibility`, `endpoints`, and `addresses`. `network.names.<nameType>` and `names.provide.<nameType>` exist only for registered name types.
 
 **Context:** names are not only a string: DNS names need canonical/alias semantics, while other name types may need service/protocol data or no aliases at all.
 
@@ -729,9 +731,9 @@ Mixed local and non-local targets on one node are an error because one bind cann
 
 **Consequences:**
 
-- Resolved name entries are flat; name type `options` define only type-specific fields.
-- `managed` is a framework name-entry field, not a name-type option.
-- `visibility`, `endpoints`, and `addresses` are added by the name aggregate.
+- Resolved name entries are flat; name type `options` define only type-specific fields, and an optional `validateName` validates the FQDN key.
+- `managed` is a framework name-entry field, not a name-type option. Endpoint types declare it through `expose.names.managed`.
+- `visibility`, `endpoints`, and `addresses` are added by the name aggregate; `endpoints` contains full resolved endpoint objects and is absent from endpoint-level name entries.
 - Unknown name types are evaluation errors.
 - Name providers receive complete **managed** flat entries for each registered type; unmanaged entries are excluded before filtering.
 

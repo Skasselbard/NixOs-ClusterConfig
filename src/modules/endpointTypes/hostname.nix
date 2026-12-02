@@ -23,7 +23,6 @@ let
             canonical = false;
             aliases = [ ];
             aliasOf = canonical;
-            managed = false;
           };
         }) endpoint.aliases
       );
@@ -33,7 +32,6 @@ let
         canonical = true;
         aliases = endpoint.aliases;
         aliasOf = null;
-        managed = false;
       };
     }
     // aliasEntries;
@@ -42,6 +40,8 @@ in
 {
   config.extensions.endpointTypes.hostname = {
     expose = {
+      names.managed = false;
+
       options = {
         registration = { };
         declaration = {

@@ -141,6 +141,13 @@ let
         };
 
 
+  targetAddresses =
+    targets:
+    lib.concatMap (
+      target:
+      if builtins.isAttrs target && target ? address then [ target.address ] else [ ]
+    ) targets;
+
   resolveEndpoint =
     {
       config,
@@ -217,6 +224,29 @@ let
           value = result.nodeData.${nodeName} or { };
         }) servingNames
       );
+      managed = (typeDefinition.expose.names or { }).managed or true;
+      endpointAddresses = targetAddresses result.targets;
+      # Framework-owned name metadata is injected here. Endpoint resolvers
+      # supply only type-specific fields; any copied framework fields are
+      # discarded so a resolver cannot override `managed`, visibility, or the
+      # target-address view.
+      names = attrsets.mapAttrs (
+        _nameType: entries:
+        attrsets.mapAttrs (
+          _name: entry:
+          removeAttrs entry [
+            "managed"
+            "visibility"
+            "addresses"
+            "endpoints"
+          ]
+          // {
+            inherit managed;
+            visibility = effectiveVisibility;
+            addresses = endpointAddresses;
+          }
+        ) entries
+      ) result.names;
     in
     attrsets.recursiveUpdate (removeAttrs endpoint [ "endpointName" ]) {
       service = serviceName;
@@ -226,7 +256,8 @@ let
       intents = (endpoint.intents or { }) // {
         visibility = effectiveVisibility;
       };
-      inherit (result) targets names;
+      inherit (result) targets;
+      inherit names;
     };
 
 

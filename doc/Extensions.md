@@ -280,6 +280,7 @@ contains `ip`, `hostname`, and `unix` and is included in
 {
   config.extensions.endpointTypes.metrics = {
     expose = {
+      names.managed = true;
       options = {
         registration = { ... };
         declaration = { ... };
@@ -309,13 +310,17 @@ and the framework uses `"cluster"` when neither is set.
 ### 7. Name Types (`extensions.nameTypes`)
 
 Register a name type. Built-in `dns` defines the flat type-specific fields of a DNS name entry. A
-name type defines only its type-specific resolved entry schema; entries are flat in
-`network.names.<nameType>`, and the framework adds `managed` plus aggregate metadata. See
+name type defines only its type-specific resolved entry schema and an optional FQDN validator;
+entries are flat in `network.names.<nameType>`. Endpoint resolution adds `managed`,
+`visibility`, and `addresses`; the aggregate adds `endpoints`. See
 [Name Providers](NameProviders.md#name-types).
 
 ```nix
 {
   config.extensions.nameTypes.dns = {
+    description = "DNS names.";
+    validateName = helpers.validateDnsName;
+
     options = {
       canonical = lib.mkOption { type = lib.types.bool; };
       aliases = lib.mkOption {

@@ -23,6 +23,59 @@ let
 
   addressMeta = import ./addressTypes.nix { inherit lib; };
 
+  nameTypeNames = builtins.attrNames config.extensions.nameTypes;
+
+  nameEntryOptions =
+    typeName:
+    let
+      typeDefinition = config.extensions.nameTypes.${typeName};
+    in
+    typeDefinition.options
+    // {
+      managed = mkOption {
+        description = "Whether ClusterConfig expects a provider to realize this name.";
+        type = lib.types.bool;
+      };
+
+      visibility = mkOption {
+        description = "Minimum effective endpoint visibility for this name.";
+        type = lib.types.enum addressMeta.visibilityValues;
+      };
+
+      endpoints = mkOption {
+        description = "Full resolved endpoints contributing this name.";
+        type = listOf raw;
+        default = [ ];
+      };
+
+      addresses = mkOption {
+        description = "Target addresses behind this name.";
+        type = listOf raw;
+        default = [ ];
+      };
+    };
+
+  nameTypeOption =
+    typeName:
+    mkOption {
+      description = "Resolved '${typeName}' names.";
+      type = attrsOf (
+        submodule {
+          options = nameEntryOptions typeName;
+        }
+      );
+      default = { };
+    };
+
+  nameTypeOptions = listToAttrs (
+    forEach nameTypeNames (
+      typeName: {
+        name = typeName;
+        value = nameTypeOption typeName;
+      }
+    )
+  );
+
   # The resolved view is generated from the registered address types. This is
   # why an unknown type cannot appear under network.addresses: its option path
   # does not exist.
@@ -62,6 +115,18 @@ let
 
       endpoints = mkOption {
         description = "Resolved service endpoint catalogue.";
+        type = attrsOf raw;
+        default = { };
+      };
+
+      names = mkOption {
+        description = "Resolved names grouped by registered name type.";
+        type = submodule { options = nameTypeOptions; };
+        default = { };
+      };
+
+      nameProviders = mkOption {
+        description = "Resolved name-provider views.";
         type = attrsOf raw;
         default = { };
       };

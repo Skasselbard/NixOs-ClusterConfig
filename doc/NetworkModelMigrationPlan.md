@@ -743,18 +743,97 @@ changes.
 14. Which focused tests and fixtures are required for name types, aggregation,
     aliases, filtering, visibility, conflicts, and warnings?
 
+### Answers
+
+1. **`extensions.nameTypes.<type>` schema:** the registry entry has a
+   `description`, an `options` option tree for the type-specific flat entry fields,
+   and an optional `validateName` function. Option trees merge contributions at
+   distinct paths and reject duplicate type registrations. The built-in `dns` type
+   defines `canonical` (boolean, required), `aliases` (list of strings, default
+   `[ ]`), and `aliasOf` (nullable string, default `null`), and uses the existing DNS
+   name validator for its keys.
+2. **Managed ownership:** endpoint types declare `expose.names.managed` (boolean,
+   default `true`; `hostname` sets `false`). Endpoint resolution strips any
+   resolver-supplied `managed` field and injects the type-level value. Name-type
+   options must not declare `managed`; validation rejects it. The framework therefore
+   owns the field and neither a name type nor an endpoint resolver can override it.
+3. **Name entry shapes:** endpoint `names.<nameType>.<fqdn>` and aggregate
+   `network.names.<nameType>.<fqdn>` use the same type-specific fields plus
+   framework-owned `managed`, `visibility`, and `addresses`. Endpoint entries do not
+   contain `endpoints`; that field would be redundant and recursive. Aggregate entries
+   add `endpoints` containing the full resolved endpoint objects. Endpoint identities
+   are used internally only for grouping and deduplication.
+4. **Aggregation:** a pure name helper called from `eval.clusterConfig` derives
+   `network.names` from the resolved `network.endpoints` view. Contributions are
+   grouped by name type and FQDN, merged into the same flat entry shape, and then
+   mapped back to full endpoint objects. Endpoint name entries contain no
+   `endpoints` field, so the aggregate-to-endpoint-to-names path has no cycle. A
+   focused deep-forcing test verifies this.
+5. **Filter cluster view:** `names.provide` filters receive the endpoint-resolved
+   cluster view, i.e. the `eval.clusterConfig` result after endpoint resolution but
+   before name aggregation. `network.names` and `network.nameProviders` are not
+   populated in that view. There are two main concepts: the **cluster definition**
+   (the declaration tree under `config.domain`) and the **resolved view** (the
+   `eval.clusterConfig` result). Stages are sub-qualifiers of the resolved view, not
+   separate concepts; “pre-resolution” is not used.
+6. **`names.provide` schema:** `extensions.clusterServices.<service>.names.provide`
+   is generated from registered name types; each `<nameType>` entry is nullable and
+   defaults to `null`. A non-null filter is called with
+   `{ name, entry, settings, clusterConfig }`, where `settings` is the resolved
+   service configuration. The filter must be a function and return a boolean;
+   otherwise evaluation fails naming the provider and FQDN.
+7. **Unmanaged entries:** `hostname` names have `managed = false`. They remain in
+   `network.names` but are excluded before filter invocation and never appear in
+   `network.nameProviders`. They never produce the unprovided-name warning.
+8. **Provider view:** `network.nameProviders.<service>` is a minimal 1:1 projection
+   `{ service = <full resolved service object>; names = <filtered names>; }`. Selectors,
+   roles, and user settings are read through `service`; they are not flattened or
+   copied into the view. A service with no non-null `names.provide` is not present.
+9. **Canonical names and aliases:** every canonical name, alias, and standalone alias
+   is a complete flat entry. Canonical entries keep `aliases` as navigation only;
+   alias entries carry `aliasOf`. `canonical = false` with aliases produces alias
+   entries, and with no aliases produces none. Duplicate FQDNs merge when management
+   and normalized type-specific fields agree; managed/unmanaged conflicts and
+   incompatible fields are errors. Disjoint address sets on duplicate managed names
+   warn.
+10. **DNS validation:** the `dns` name type validates every aggregate FQDN, including
+    names produced by extension endpoint types. `domain.suffix` uses the existing
+    FQDN option validation; generated canonical names are validated after assembly.
+    FQDN attribute keys are ordinary quoted Nix strings; DNS validity is enforced by
+    the name type.
+11. **Visibility:** endpoint resolution owns effective visibility. An explicit
+    endpoint `intents.visibility` wins; otherwise `ip` uses the minimum target address
+    visibility, `hostname` falls back to `cluster`, `unix` to `node`, and extension
+    types default to `cluster`. Aggregate visibility is the minimum across
+    contributing endpoints using `loopback < node < cluster < site < public`.
+12. **Unprovided-name warning:** during name aggregation, after provider views are
+    known, emit one warning per managed FQDN whose name type has no configured
+    provider service with a non-null `names.provide.<type>`. A provider that
+    intentionally filters a name out does not trigger this warning. Unmanaged names
+    are skipped.
+13. **Docs adjustments:** `NameProviders.md` and `ServiceEndpoints.md` will use the
+    two-concept terminology, document the endpoint-type `expose.names.managed` flag,
+    the name-type `validateName`, the revised entry shapes, aggregate full endpoint
+    objects, the minimal provider view, and the warning rule. Decision text D33/D35 is
+    updated only where it now conflicts with those accepted details.
+14. **Focused tests:** cover name-type registration and DNS validation, canonical and
+    alias aggregation, no-name cases, managed and unmanaged entries, visibility,
+    duplicate merge and conflict errors, deep forcing of `network.names`, extension
+    name types, managed-only filtering, filter boolean validation, provider view
+    shape, and the unprovided managed-name warning.
+
 ### Tasks
 
-- [ ] Add `extensions.nameTypes` with built-in `dns`.
-- [ ] Aggregate endpoint names into `network.names`.
-- [ ] Add managed and unmanaged name entries, visibility, endpoints, and addresses.
-- [ ] Add canonical-name and alias aggregation with collision validation.
-- [ ] Add `names.provide` to cluster service registrations.
-- [ ] Implement managed-only filter invocation and `network.nameProviders`.
-- [ ] Add the managed-name-without-provider warning.
-- [ ] Add focused name tests.
-- [ ] Stop after the first implementation pass and report for directional review before testing.
-- [ ] Update docs only for accepted Phase 4 decisions.
+- [x] Add `extensions.nameTypes` with built-in `dns`.
+- [x] Aggregate endpoint names into `network.names`.
+- [x] Add managed and unmanaged name entries, visibility, endpoints, and addresses.
+- [x] Add canonical-name and alias aggregation with collision validation.
+- [x] Add `names.provide` to cluster service registrations.
+- [x] Implement managed-only filter invocation and `network.nameProviders`.
+- [x] Add the managed-name-without-provider warning.
+- [x] Add focused name tests.
+- [x] Stop after the first implementation pass and report for directional review before testing.
+- [x] Update docs only for accepted Phase 4 decisions.
 
 ### Exit criteria
 
@@ -765,6 +844,14 @@ changes.
 - Visibility and conflict rules match the docs.
 - Production DNS, hosts, and other consumers are not migrated yet.
 - `nix flake check` passes.
+
+**Status:** Phase 4 first implementation pass complete. Name types, the built-in
+`dns` schema, endpoint `expose.names.managed`, framework name metadata, full
+`network.names` aggregation, filtered `network.nameProviders`, and the
+managed-name-without-provider warning are implemented. Endpoint name entries omit
+`endpoints`; aggregate entries contain full resolved endpoint objects. Name
+aggregation lives in `eval.clusterConfig` through a pure helper, not in a
+transformation. `nix flake check` passes with the focused name and provider fixtures.
 
 ## Phase 5 — Migrate existing consumers and remove the legacy model
 

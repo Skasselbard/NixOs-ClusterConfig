@@ -23,6 +23,20 @@ let
         description = "How this endpoint type is registered and resolved.";
         type = submodule {
           options = {
+            names = mkOption {
+              description = "Name-management behavior for names returned by this endpoint type.";
+              type = submodule {
+                options = {
+                  managed = mkOption {
+                    description = "Whether names returned by this endpoint type are managed by ClusterConfig.";
+                    type = lib.types.bool;
+                    default = true;
+                  };
+                };
+              };
+              default = { };
+            };
+
             options = mkOption {
               description = "Option namespaces split by who may set them.";
               type = submodule {

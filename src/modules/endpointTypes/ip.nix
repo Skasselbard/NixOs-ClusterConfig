@@ -195,7 +195,6 @@ in
           names = {
             dns = helpers.dnsNames {
               inherit cluster endpoint service;
-              managed = true;
             };
           };
         in

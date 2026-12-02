@@ -1,7 +1,9 @@
 # Name Providers
 
-> **Status:** design draft. Names and name providers are part of the target model, but not
-> implemented yet. Broader cluster networks are deferred; see
+> **Status:** design implemented through Phase 4. Name types, `network.names`
+> aggregation, endpoint-name framework metadata, name-provider filters, and the minimal
+> `network.nameProviders` view are implemented. Production DNS and hosts consumers
+> remain Phase 5 work. Broader cluster networks are deferred; see
 > [Cluster Networks](ClusterNetworks.md).
 
 Addresses answer “which IP does this node have”. Names answer “what is this thing called, and
@@ -52,7 +54,9 @@ network.names.dns."api.kubernetes.lab.example.com" = { ... };
 A name type is not an endpoint type. Future endpoint types can return other name types without
 changing DNS name providers.
 
-An endpoint resolver returns names keyed by name type and FQDN:
+An endpoint resolver returns type-specific names keyed by name type and FQDN. Endpoint
+resolution adds framework metadata; the resolver itself does not set `managed`, `visibility`,
+`addresses`, or `endpoints`:
 
 ```nix
 names = {
@@ -62,6 +66,8 @@ names = {
       aliases = [ "k8s-api.lab.example.com" ];
       aliasOf = null;
       managed = true;
+      visibility = "cluster";
+      addresses = [ <target address object> ];
     };
 
     "k8s-api.lab.example.com" = {
@@ -69,10 +75,15 @@ names = {
       aliases = [ ];
       aliasOf = "api.kubernetes.lab.example.com";
       managed = true;
+      visibility = "cluster";
+      addresses = [ <target address object> ];
     };
   };
 };
 ```
+
+Endpoint name entries do **not** contain `endpoints`. The endpoint is their context, and a
+back-reference would make the structure recursive. Only the aggregate adds that field.
 
 `hostname` endpoints return `dns` names with `managed = false`.
 
@@ -82,6 +93,9 @@ Name types are extension points. The built-in name type is `dns`:
 
 ```nix
 config.extensions.nameTypes.dns = {
+  description = "DNS names.";
+  validateName = helpers.validateDnsName;
+
   options = {
     canonical = mkOption { type = bool; };
     aliases = mkOption { type = listOf str; default = [ ]; };
@@ -89,6 +103,8 @@ config.extensions.nameTypes.dns = {
   };
 };
 ```
+
+`validateName` is optional and receives the FQDN key. It must return the name or throw.
 
 The name type’s `options` define only the **type-specific** fields of a resolved name entry.
 Resolved entries are **flat**: the fields are inserted directly into
@@ -98,16 +114,19 @@ Resolved entries are **flat**: the fields are inserted directly into
 | --- | --- | --- | --- |
 | `canonical`, `aliases`, `aliasOf` | name type | yes | yes |
 | `managed` | framework | yes | yes |
-| `visibility` | framework aggregate | no | yes |
+| `visibility` | framework | yes | yes |
+| `addresses` | framework | yes | yes |
 | `endpoints` | framework aggregate | no | yes |
-| `addresses` | framework aggregate | no | yes |
 
-`managed` is common framework metadata, not a `dns`-specific option. `visibility` is derived
-from the **effective** endpoint visibility, which the endpoint type owns: an explicit
-`intents.visibility` wins; otherwise `ip` uses the minimum target address visibility,
-`hostname` falls back to `"cluster"`, and `unix` falls back to `"node"`. Extension types
-supply their own fallback, defaulting to `"cluster"`. `endpoints` and `addresses` are aggregate
-metadata; `addresses` contains target addresses, never per-node bind values.
+`managed` is common framework metadata, not a `dns`-specific option. Endpoint types declare
+`expose.names.managed` (default `true`; `hostname` sets `false`); the framework injects the
+value and strips any resolver-supplied copy. `visibility` is derived from the **effective**
+endpoint visibility, which the endpoint type owns: an explicit `intents.visibility` wins;
+otherwise `ip` uses the minimum target address visibility, `hostname` falls back to
+`"cluster"`, and `unix` falls back to `"node"`. Extension types supply their own fallback,
+defaulting to `"cluster"`. `addresses` contains target addresses, never per-node bind values.
+The aggregate's `endpoints` contains full resolved endpoint objects; endpoint-level entries
+omit it.
 
 `network.names.<nameType>` are generated only for registered
 name types. Unknown name types fail during evaluation. A future name type can define different
@@ -205,8 +224,9 @@ config.extensions.clusterServices.hosts = {
 };
 ```
 
-`names.provide` defaults to `null`. A service with one or more entries in `names.provide` is a
-name provider for those name types.
+`names.provide.<nameType>` defaults to `null`. A service with one or more non-null entries in
+`names.provide` is a name provider for those name types. `names.provide` itself defaults to
+`{ }`, and only registered name types have an option path.
 
 This reuses all normal service behavior:
 
@@ -221,9 +241,9 @@ This reuses all normal service behavior:
 ```nix
 names.provide.dns = {
   name,           # the FQDN key
-  entry,          # the full network.names.dns entry
-  settings,       # the provider service's user configuration
-  clusterConfig,  # the complete pre-resolution cluster config
+  entry,          # the full network.names.dns aggregate entry
+  settings,       # the provider service's resolved service configuration
+  clusterConfig,  # the endpoint-resolved cluster view
 }: bool;
 ```
 
@@ -231,25 +251,29 @@ The filter must return a boolean. It should use `entry` for the current name and
 `clusterConfig` only for additional policy. It must not read its own
 `network.nameProviders.<self>` output, which would recurse.
 
+The cluster view passed to a filter is the resolved view at the endpoint stage:
+addresses and endpoints are populated, but `network.names` and
+`network.nameProviders` are not. The two main concepts are the **cluster definition**
+(the declaration tree under `config.domain`) and the **resolved view** (the result of
+`eval.clusterConfig`); stages are sub-qualifiers of the resolved view.
+
 ### Cluster-network view
 
-The framework generates a read-only view:
+The framework generates a minimal read-only view:
 
 ```nix
 clusterConfig.clusters.lab.network.nameProviders.hosts = {
-  service = "hosts";
-  selectors = [ <resolved nodes> ];
-  roles = {
-    hosts = [ <resolved nodes> ];
-  };
+  service = <full resolved hosts service object>;
   names = {
     dns = {
       # filtered network.names.dns entries
     };
   };
-  includeNodeNames = true;
 };
 ```
+
+Selectors, roles, and user settings are read through `service`; they are not copied into
+the provider view. A service with no non-null `names.provide` entry is absent.
 
 The provider module reads:
 
@@ -320,9 +344,9 @@ clusters.lab.services.hosts = {
 The hosts module reads:
 
 - `network.nameProviders.hosts.names.dns` for managed DNS names with addresses;
-- `roles.hosts` for node FQDNs to include;
-- `selectors` to know which nodes receive entries;
-- `includeNodeNames` to include or omit node FQDNs.
+- `network.nameProviders.hosts.service.roles.hosts` for node FQDNs to include;
+- `network.nameProviders.hosts.service.selectors` to know which nodes receive entries;
+- `network.nameProviders.hosts.service.includeNodeNames` to include or omit node FQDNs.
 
 Contract:
 
@@ -339,21 +363,23 @@ Contract:
 ## Evaluation
 
 The layers below are dependency relationships, not a fixed execution schedule. Nix laziness
-decides when they are forced; `eval.clusterConfig` resolves addresses from the current stage.
+decides when they are forced; `eval.clusterConfig` resolves addresses from the current cluster
+definition.
 
 | Layer | Depends on | Produces |
 | --- | --- | --- |
 | service selection | initial evaluation | selected services on nodes |
-| address resolution | current configuration stage | resolved address view |
+| address resolution | current cluster definition | resolved address view |
 | endpoint resolution | selected services and address view | resolved endpoints |
 | name aggregation | resolved endpoints | `network.names` |
 | name filtering | managed aggregate entries | provider-specific filtered names |
 | provider view | filtered names | `network.nameProviders` |
 | final node evaluation | all of the above | final node configuration |
 
-Nix lazy evaluation should be enough; no fixpoint is required. The key restriction is that a
-name-provider filter must not read its own provider output. A filter may read the complete
-`clusterConfig` at the stage where it runs for complex policy.
+Nix lazy evaluation is enough; no fixpoint is required. The key restriction is that a
+name-provider filter must not read its own provider output. A filter may read the
+endpoint-resolved cluster view for complex policy. A managed name whose name type has no
+configured provider service produces a warning; unmanaged names do not.
 
 ## Unmanaged names
 

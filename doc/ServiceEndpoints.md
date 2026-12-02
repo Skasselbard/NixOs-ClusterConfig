@@ -1,8 +1,8 @@
 # Service Endpoints
 
-> **Status:** design draft. Phase 3 endpoint types, exposure, serving-node resolution,
-> targets, binds, and dependency bindings are implemented. Per-endpoint names are
-> computed; `network.names` aggregation and name providers remain Phase 4 work. The
+> **Status:** design implemented through Phase 4. Endpoint types, exposure, serving-node
+> resolution, targets, binds, dependency bindings, name aggregation, and name-provider
+> filters are implemented. Production DNS and hosts consumers remain Phase 5 work. The
 > endpoint contract still replaces `serviceAddresses` in the final migration phase.
 
 An **endpoint** is the addressable surface a service offers. Endpoints serve several purposes:
@@ -105,6 +105,11 @@ binding:
 ```nix
 config.extensions.endpointTypes.ip = {
   expose = {
+    names = {
+      # Whether names returned by this endpoint type are managed by ClusterConfig.
+      managed = true; # default; hostname sets false
+    };
+
     options = {
       registration = {
         # service-maintainer-only fields
@@ -130,7 +135,7 @@ config.extensions.endpointTypes.ip = {
       servingNodes,   # attrset: node name -> resolved node object
       service,        # resolved service; see Resolver inputs
       cluster,        # current cluster config
-      clusterConfig,  # complete pre-resolution cluster config
+      clusterConfig,  # resolved view at the endpoint stage
     }: {
       targets = [ ... ];
       names = { ... }; # optional; omit or use { } for no names
@@ -784,6 +789,9 @@ Name types are extension points too. The built-in name type is `dns`:
 
 ```nix
 config.extensions.nameTypes.dns = {
+  description = "DNS names.";
+  validateName = helpers.validateDnsName;
+
   options = {
     canonical = mkOption { type = bool; };
     aliases = mkOption { type = listOf str; default = [ ]; };
@@ -794,7 +802,7 @@ config.extensions.nameTypes.dns = {
 
 The name type’s `options` define only the **type-specific** fields of a name entry. Resolved
 entries are **flat**: the fields are inserted directly into `network.names.<nameType>.<fqdn>`,
-not nested under an `options` attribute.
+not nested under an `options` attribute. `validateName` is optional and validates the FQDN key.
 
 The full name schema has three layers:
 
@@ -802,16 +810,17 @@ The full name schema has three layers:
 | --- | --- | --- | --- |
 | `canonical`, `aliases`, `aliasOf` | name type | yes | yes |
 | `managed` | framework | yes | yes |
-| `visibility` | framework aggregate | no | yes |
+| `visibility` | framework | yes | yes |
+| `addresses` | framework | yes | yes |
 | `endpoints` | framework aggregate | no | yes |
-| `addresses` | framework aggregate | no | yes |
 
-- `managed` is a common framework field, not a `dns`-specific option. `ip` names are managed;
-  `hostname` names are unmanaged.
-- `visibility` is derived as the minimum **effective** endpoint visibility. Users override it
-  through the endpoint’s `intents.visibility`, not through a separate name option.
-- `endpoints` contains full resolved endpoint objects.
+- `managed` is a common framework field, not a `dns`-specific option. Endpoint types declare
+  `expose.names.managed`; the framework injects it. `ip` names are managed; `hostname` names
+  are unmanaged.
+- `visibility` is derived as the **effective** endpoint visibility. Users override it through
+  the endpoint’s `intents.visibility`, not through a separate name option.
 - `addresses` contains the endpoints’ **target addresses**, never their per-node bind values.
+- `endpoints` contains full resolved endpoint objects and exists only in the aggregate.
 - Name providers receive the complete **managed** aggregate entry, including these framework
   fields.
 - Unmanaged entries remain in `network.names` but are excluded before name-provider filtering.
@@ -842,7 +851,7 @@ name = {
 - Aliases have no chains.
 - Every canonical name and alias must be a valid DNS name.
 
-The `ip` resolver returns names keyed by FQDN:
+The `ip` endpoint names, after framework metadata is added, look like this:
 
 ```nix
 names = {
@@ -852,6 +861,8 @@ names = {
       aliases = [ "k8s-api.lab.example.com" ];
       aliasOf = null;
       managed = true;
+      visibility = "cluster";
+      addresses = [ <target address object> ];
     };
 
     "k8s-api.lab.example.com" = {
@@ -859,12 +870,15 @@ names = {
       aliases = [ ];
       aliasOf = "api.kubernetes.lab.example.com";
       managed = true;
+      visibility = "cluster";
+      addresses = [ <target address object> ];
     };
   };
 };
 ```
 
-`hostname` returns `dns` names with `managed = false`.
+`hostname` returns `dns` names with `managed = false`. Endpoint name entries never contain
+`endpoints`; that field is aggregate-only.
 
 Names are aggregated by name type:
 
@@ -991,12 +1005,16 @@ clusterConfig.clusters.lab.network.endpoints.kubernetes.ip.api = {
         aliases = [ "k8s-api.lab.example.com" ];
         aliasOf = null;
         managed = true;
+        visibility = "cluster";
+        addresses = [ <target address object> ];
       };
       "k8s-api.lab.example.com" = {
         canonical = false;
         aliases = [ ];
         aliasOf = "api.kubernetes.lab.example.com";
         managed = true;
+        visibility = "cluster";
+        addresses = [ <target address object> ];
       };
     };
   };
@@ -1014,12 +1032,16 @@ names = {
       aliases = [ "db-read.example.com" ];
       aliasOf = null;
       managed = false;
+      visibility = "cluster";
+      addresses = [ ];
     };
     "db-read.example.com" = {
       canonical = false;
       aliases = [ ];
       aliasOf = "db.example.com";
       managed = false;
+      visibility = "cluster";
+      addresses = [ ];
     };
   };
 };

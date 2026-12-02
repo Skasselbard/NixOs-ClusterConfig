@@ -141,7 +141,7 @@ let
     if !(nameConfig.canonical or true) then null else validateDnsName base;
 
   dnsNames =
-    { cluster, endpoint, service, managed }:
+    { cluster, endpoint, service }:
     let
       nameConfig = endpoint.name or { };
       canonical = if nameConfig.canonical or true then canonicalName { inherit cluster endpoint service; } else null;
@@ -155,7 +155,6 @@ let
               canonical = true;
               aliases = aliases;
               aliasOf = null;
-              inherit managed;
             };
           };
       aliasEntries = builtins.listToAttrs (
@@ -165,7 +164,6 @@ let
             canonical = false;
             aliases = [ ];
             aliasOf = canonical;
-            inherit managed;
           };
         }) aliases
       );

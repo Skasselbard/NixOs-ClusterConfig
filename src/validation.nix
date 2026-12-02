@@ -124,7 +124,34 @@ let
     ) addressTypeNames;
   endpointTypes = config.extensions.endpointTypes;
   endpointTypeNames = builtins.attrNames endpointTypes;
+  nameTypes = config.extensions.nameTypes;
+  nameTypeNames = builtins.attrNames nameTypes;
   clusterServices = config.extensions.clusterServices;
+
+  reservedNameEntryNames = [
+    "managed"
+    "visibility"
+    "endpoints"
+    "addresses"
+  ];
+
+  nameTypeRegistryChecks = map (
+    nameTypeName:
+    let
+      nameType = nameTypes.${nameTypeName};
+      conflicts = builtins.filter (name: builtins.elem name reservedNameEntryNames) (
+        builtins.attrNames nameType.options
+      );
+    in
+    if conflicts != [ ] then
+      throw "clusterConfig: name type '${nameTypeName}' must not declare framework fields: ${
+        lib.concatStringsSep ", " conflicts
+      }"
+    else if nameType.validateName != null && !(builtins.isFunction nameType.validateName) then
+      throw "clusterConfig: name type '${nameTypeName}' validateName must be a function"
+    else
+      true
+  ) nameTypeNames;
 
   endpointRegistryChecks =
     lib.concatMap (
@@ -290,4 +317,4 @@ let
         "vms"
       ];
 in
-builtins.deepSeq (checks ++ scopeConflicts ++ metadataChecks ++ addressRegistryChecks ++ endpointRegistryChecks) config
+builtins.deepSeq (checks ++ scopeConflicts ++ metadataChecks ++ addressRegistryChecks ++ endpointRegistryChecks ++ nameTypeRegistryChecks) config

@@ -8,6 +8,7 @@ let
   filters = import ./filters.nix { inherit lib; };
   vmlib = import ./modules/vms/lib.nix { inherit lib; };
   addressResolver = import ./network/addresses.nix { inherit lib; };
+  nameResolver = import ./network/names.nix { inherit lib; };
 
   # Public provider-author helpers. The full resolver stays private because its
   # strictness and metadata assembly are framework policy.
@@ -316,12 +317,9 @@ let
                   };
                 };
               in
-              rec {
+              let
 
-                fqdn = "${clusterName}.${config.domain.suffix}";
-                name = "${clusterName}";
-
-                network = {
+                networkBase = {
                   addresses = addressResolver.resolveScope {
                     inherit config clusterName;
                     clusterConfig = currentClusterConfig;
@@ -330,6 +328,13 @@ let
                   };
                   endpoints = clusterDefinition.network.endpoints or { };
                 };
+
+                clusterWithoutNames = rec {
+
+                  fqdn = "${clusterName}.${config.domain.suffix}";
+                  name = "${clusterName}";
+
+                  network = networkBase;
 
                 # users TODO: add users?
 
@@ -439,7 +444,39 @@ let
                 "services"
                 "users"
                 "vms"
-              ])
+              ]);
+
+                # Name filters receive a resolved view that has no name views
+                # yet. `clusters.this` is the name-free cluster; all cluster
+                # views have their name fields removed for this view.
+                filterClusterConfig = currentClusterConfig // {
+                  clusters = builtins.mapAttrs (
+                    _clusterName: cluster:
+                    cluster
+                    // {
+                      network = removeAttrs cluster.network [
+                        "names"
+                        "nameProviders"
+                      ];
+                    }
+                  ) currentClusterConfig.clusters // {
+                    this = clusterWithoutNames;
+                  };
+                };
+
+                namesResolution = nameResolver.resolve {
+                  inherit config clusterName;
+                  cluster = clusterWithoutNames;
+                  clusterConfig = filterClusterConfig;
+                };
+              in
+              clusterWithoutNames
+              // {
+                network = networkBase // {
+                  inherit (namesResolution) names;
+                  nameProviders = namesResolution.providerViews;
+                };
+              }
             );
           };
         in

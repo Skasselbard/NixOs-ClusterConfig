@@ -54,6 +54,10 @@ let
     inherit lib optionTreeValueWorkaround;
   };
 
+  nameTypeOptions = import ./nameTypeOptions.nix {
+    inherit lib optionTreeValueWorkaround;
+  };
+
   endpointOptions = import ./endpointOptions.nix {
     inherit lib;
   };
@@ -112,6 +116,8 @@ let
     addressProviders = addressProviderOptions.addressProviders;
 
     endpointTypes = endpointTypeOptions.endpointTypes;
+
+    nameTypes = nameTypeOptions.nameTypes;
 
     cluster = {
 
@@ -238,6 +244,22 @@ let
           endpoints = mkOption {
             description = "Endpoint catalogue and dependency declarations for this service.";
             type = endpointOptions.registrationType config.extensions.endpointTypes;
+            default = { };
+          };
+
+          names = mkOption {
+            description = "Name-provider registrations for this service.";
+            type = submodule {
+              options = {
+                provide = mkOption {
+                  description = "Filters by registered name type; null means not a provider of that type.";
+                  type = submodule {
+                    options = nameTypeOptions.providerOptions config.extensions.nameTypes;
+                  };
+                  default = { };
+                };
+              };
+            };
             default = { };
           };
 

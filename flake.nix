@@ -120,6 +120,16 @@
           unix.imports = [ "${self}/src/modules/endpointTypes/unix.nix" ];
         };
 
+        # Built-in name types. Name types own only the type-specific flat
+        # fields of a resolved name entry.
+        nameTypes = {
+          default = {
+            imports = [ self.clusterConfigModules.nameTypes.dns ];
+          };
+
+          dns.imports = [ "${self}/src/modules/nameTypes/dns.nix" ];
+        };
+
         # Built-in address types. Providers reference these type names and the
         # resolved network view is generated from this registry.
         addressTypes = {
@@ -161,6 +171,7 @@
         default = {
           imports = [
             self.clusterConfigModules.endpointTypes.default
+            self.clusterConfigModules.nameTypes.default
             self.clusterConfigModules.addressProviders.default
             self.clusterConfigModules.home-manager
             self.clusterConfigModules.nixos-anywhere

@@ -545,6 +545,7 @@ let
     modules = [
       modules.addressProviders.default
       modules.endpointTypes.default
+      modules.nameTypes.default
       ({ ... }: {
         extensions.clusterServices.demo = {
           defaultModule = { };
@@ -707,6 +708,7 @@ let
     modules = [
       modules.addressProviders.default
       modules.endpointTypes.default
+      modules.nameTypes.default
       ({ ... }: {
         extensions.clusterServices.demo = {
           defaultModule = { };
@@ -756,6 +758,7 @@ let
     modules = [
       modules.addressProviders.default
       modules.endpointTypes.default
+      modules.nameTypes.default
       ({ ... }: {
         extensions.clusterServices.demo = {
           defaultModule = { };
@@ -802,6 +805,7 @@ let
     modules = [
       modules.addressProviders.default
       modules.endpointTypes.default
+      modules.nameTypes.default
       ({ lib, ... }: {
         extensions.endpointTypes.metrics = {
           expose = {
@@ -879,6 +883,7 @@ let
     modules = [
       modules.addressProviders.default
       modules.endpointTypes.default
+      modules.nameTypes.default
       ({ ... }: {
         extensions.clusterServices.producer = {
           defaultModule = { };
@@ -943,6 +948,7 @@ let
     modules = [
       modules.addressProviders.default
       modules.endpointTypes.default
+      modules.nameTypes.default
       ({ ... }: {
         extensions.clusterServices.consumer = {
           defaultModule = { };
@@ -970,6 +976,7 @@ let
     modules = [
       modules.addressProviders.default
       modules.endpointTypes.default
+      modules.nameTypes.default
       ({ ... }: {
         extensions.clusterServices.consumer = {
           defaultModule = { };
@@ -1002,6 +1009,7 @@ let
     modules = [
       modules.addressProviders.default
       modules.endpointTypes.default
+      modules.nameTypes.default
       ({ ... }: {
         extensions.clusterServices.demo = {
           defaultModule = { };
@@ -1028,6 +1036,7 @@ let
     modules = [
       modules.addressProviders.default
       modules.endpointTypes.default
+      modules.nameTypes.default
       ({ ... }: {
         extensions.clusterServices.demo = {
           defaultModule = { };
@@ -1050,6 +1059,7 @@ let
     modules = [
       modules.addressProviders.default
       modules.endpointTypes.default
+      modules.nameTypes.default
       ({ ... }: {
         extensions.clusterServices.demo = {
           defaultModule = { };
@@ -1074,6 +1084,7 @@ let
     modules = [
       modules.addressProviders.default
       modules.endpointTypes.default
+      modules.nameTypes.default
       ({ ... }: {
         extensions.clusterServices.demo = {
           defaultModule = { };
@@ -1119,6 +1130,7 @@ let
     modules = [
       modules.addressProviders.default
       modules.endpointTypes.default
+      modules.nameTypes.default
       ({ ... }: {
         extensions.clusterServices.demo = {
           defaultModule = { };
@@ -1155,10 +1167,244 @@ let
   phase3LocalBindEndpoint =
     phase3LocalBindCluster.nixosConfigurations.lab-node.config.clusterConfig.clusters.lab.network.endpoints.demo.ip.api;
 
+  # Phase 4: name aggregation and a minimal name-provider view. The demo
+  # service contributes a managed DNS endpoint and an unmanaged hostname
+  # endpoint; the hosts service filters managed names with addresses.
+  phase4ProviderCluster = buildCluster {
+    modules = [
+      modules.addressProviders.default
+      modules.endpointTypes.default
+      modules.nameTypes.default
+      ({ lib, ... }: {
+        extensions.clusterServices.demo = {
+          defaultModule = { };
+          endpoints = {
+            exposes.ip.api = {
+              required = true;
+              name = {
+                canonical = true;
+                prefix = "api";
+                aliases = [ "api-alias.example.com" ];
+              };
+              port = 8443;
+            };
+            exposes.hostname.db = {
+              required = false;
+              port = 5432;
+            };
+          };
+        };
+
+        extensions.clusterServices.hosts = {
+          defaultModule = { };
+          options = {
+            includeNodeNames = lib.mkOption {
+              type = lib.types.bool;
+              default = true;
+            };
+          };
+          names.provide.dns =
+            { name, entry, settings, clusterConfig }:
+            entry.addresses != [ ]
+            && settings.includeNodeNames
+            && !(clusterConfig.clusters.this.network ? names)
+            && !(clusterConfig.clusters.this.network ? nameProviders);
+        };
+      })
+    ];
+    domain = baseDomain // {
+      clusters.lab = {
+        machines.node = node // {
+          network.interface.eth0.addresses.primary = {
+            ipv4 = {
+              address = "10.0.5.10";
+              prefixLength = 24;
+            };
+          };
+        };
+        services.demo = {
+          selectors = [ (filters.machineName "node") ];
+          endpoints.exposes.ip.api = {
+            address = { node = "primary"; };
+          };
+          endpoints.exposes.hostname.db = {
+            hostname = "db.example.com";
+          };
+        };
+        services.hosts = {
+          selectors = [ (filters.machineName "node") ];
+          includeNodeNames = true;
+        };
+      };
+    };
+  };
+
+  phase4ClusterView =
+    phase4ProviderCluster.nixosConfigurations.lab-node.config.clusterConfig.clusters.lab;
+
+  phase4Names = phase4ClusterView.network.names;
+
+  phase4ProviderView = phase4ClusterView.network.nameProviders.hosts;
+
+  phase4NonBooleanProviderCluster = buildCluster {
+    modules = [
+      modules.addressProviders.default
+      modules.endpointTypes.default
+      modules.nameTypes.default
+      ({ ... }: {
+        extensions.clusterServices.demo = {
+          defaultModule = { };
+          endpoints.exposes.ip.api = {
+            required = true;
+            port = 80;
+          };
+        };
+        extensions.clusterServices.hosts = {
+          defaultModule = { };
+          names.provide.dns = _: "not-a-boolean";
+        };
+      })
+    ];
+    domain = baseDomain // {
+      clusters.lab = {
+        machines.node = node // {
+          network.interface.eth0.addresses.primary = {
+            ipv4 = {
+              address = "10.0.6.10";
+              prefixLength = 24;
+            };
+          };
+        };
+        services.demo = {
+          selectors = [ (filters.machineName "node") ];
+          endpoints.exposes.ip.api = {
+            address = { node = "primary"; };
+          };
+        };
+        services.hosts = {
+          selectors = [ (filters.machineName "node") ];
+        };
+      };
+    };
+  };
+
+  phase4ConflictCluster = buildCluster {
+    modules = [
+      modules.addressProviders.default
+      modules.endpointTypes.default
+      modules.nameTypes.default
+      ({ ... }: {
+        extensions.clusterServices.demo = {
+          defaultModule = { };
+          endpoints = {
+            exposes.ip.api = {
+              required = true;
+              name = {
+                canonical = true;
+                prefix = "db";
+              };
+              port = 80;
+            };
+            exposes.hostname.db = {
+              required = true;
+              port = 5432;
+            };
+          };
+        };
+      })
+    ];
+    domain = baseDomain // {
+      clusters.lab = {
+        machines.node = node // {
+          network.interface.eth0.addresses.primary = {
+            ipv4 = {
+              address = "10.0.7.10";
+              prefixLength = 24;
+            };
+          };
+        };
+        services.demo = {
+          selectors = [ (filters.machineName "node") ];
+          endpoints.exposes.ip.api = {
+            address = { node = "primary"; };
+          };
+          endpoints.exposes.hostname.db = {
+            hostname = "db.demo.lab.example.com";
+          };
+        };
+      };
+    };
+  };
+
+  phase4ExtensionNameCluster = buildCluster {
+    modules = [
+      modules.addressProviders.default
+      modules.endpointTypes.default
+      modules.nameTypes.default
+      ({ lib, ... }: {
+        extensions.nameTypes.custom = {
+          options = {
+            label = lib.mkOption {
+              type = lib.types.str;
+            };
+          };
+        };
+
+        extensions.endpointTypes.custom = {
+          expose = {
+            options = {
+              registration = { };
+              declaration = { };
+              shared = { };
+            };
+            resolve =
+              { servingNodes, ... }:
+              {
+                targets = map (nodeName: { node = nodeName; }) (
+                  lib.sort builtins.lessThan (builtins.attrNames servingNodes)
+                );
+                names = {
+                  custom = {
+                    "custom-name" = {
+                      label = "ok";
+                    };
+                  };
+                };
+              };
+          };
+          dependency = {
+            options = { };
+            external.options = { };
+          };
+        };
+
+        extensions.clusterServices.demo = {
+          defaultModule = { };
+          endpoints.exposes.custom.thing = {
+            required = true;
+          };
+        };
+      })
+    ];
+    domain = baseDomain // {
+      clusters.lab = {
+        machines.node = node;
+        services.demo = {
+          selectors = [ (filters.machineName "node") ];
+          endpoints.exposes.custom.thing = { };
+        };
+      };
+    };
+  };
+
+  phase4ExtensionName =
+    phase4ExtensionNameCluster.nixosConfigurations.lab-node.config.clusterConfig.clusters.lab.network.names.custom."custom-name";
+
   phase3InvalidLocalBindCluster = buildCluster {
     modules = [
       modules.addressProviders.default
       modules.endpointTypes.default
+      modules.nameTypes.default
       ({ ... }: {
         extensions.clusterServices.demo = {
           defaultModule = { };
@@ -1197,6 +1443,7 @@ let
     modules = [
       modules.addressProviders.default
       modules.endpointTypes.default
+      modules.nameTypes.default
       ({ ... }: {
         extensions.clusterServices.demo = {
           defaultModule = { };
@@ -1912,9 +2159,9 @@ in
       && addressClusterConfig.clusters.lab.vms.vm.network.addresses.ip.vmApi.input == "eth2"
       && addressClusterConfig.clusters.lab.vms.vm.network.addresses.ip.vmApi.ipv4.address == "10.0.0.30";
     addressViewsDeclarationFree =
-      builtins.attrNames addressClusterView.network == [ "addresses" "endpoints" ]
-      && builtins.attrNames addressNodeView.network == [ "addresses" "endpoints" ]
-      && builtins.attrNames addressClusterConfig.clusters.lab.vms.vm.network == [ "addresses" "endpoints" ]
+      builtins.attrNames addressClusterView.network == [ "addresses" "endpoints" "nameProviders" "names" ]
+      && builtins.attrNames addressNodeView.network == [ "addresses" "endpoints" "nameProviders" "names" ]
+      && builtins.attrNames addressClusterConfig.clusters.lab.vms.vm.network == [ "addresses" "endpoints" "nameProviders" "names" ]
       && !(addressClusterView.network ? interface)
       && !(addressNodeView.network ? interface);
     addressWrites =
@@ -2028,7 +2275,48 @@ in
     phase3WantsMissing = phase3WantsMissingView.wants.cache == null;
     phase3LocalBind =
       phase3LocalBindEndpoint.servingNodes.node.bind.intents.visibility == "loopback"
-      && !(phase3ClusterView.network ? names);
+      && phase3ClusterView.network.names ? dns;
+    phase4Names =
+      let
+        api = phase4Names.dns."api.demo.lab.example.com";
+        alias = phase4Names.dns."api-alias.example.com";
+        db = phase4Names.dns."db.example.com";
+      in
+      api.canonical
+      && api.managed
+      && api.visibility == "cluster"
+      && builtins.length api.addresses == 1
+      && (builtins.head api.addresses).ipv4.address == "10.0.5.10"
+      && builtins.length api.endpoints == 1
+      && (builtins.head api.endpoints).service == "demo"
+      && (builtins.head api.endpoints).type == "ip"
+      && (builtins.head api.endpoints).name == "api"
+      && alias.canonical == false
+      && alias.aliasOf == "api.demo.lab.example.com"
+      && alias.managed
+      && db.managed == false
+      && db.addresses == [ ]
+      && builtins.length db.endpoints == 1
+      && (builtins.head db.endpoints).name == "db";
+    phase4Provider =
+      builtins.attrNames phase4ProviderView.names == [ "dns" ]
+      && phase4ProviderView.names.dns ? "api.demo.lab.example.com"
+      && phase4ProviderView.names.dns ? "api-alias.example.com"
+      && !(phase4ProviderView.names.dns ? "db.example.com")
+      && phase4ProviderView.service.name == "hosts"
+      && phase4ProviderView.service.includeNodeNames
+      && builtins.length phase4ProviderView.service.selectors == 1;
+    phase4Failures =
+      failed phase4NonBooleanProviderCluster.nixosConfigurations.lab-node.config.clusterConfig.clusters.lab.network.nameProviders.hosts.names
+      && failed phase4ConflictCluster.nixosConfigurations.lab-node.config.clusterConfig.clusters.lab.network.names;
+    phase4DeepForce = (builtins.tryEval (builtins.deepSeq phase4Names true)).success;
+    phase4ExtensionName =
+      phase4ExtensionName.label == "ok"
+      && phase4ExtensionName.managed
+      && phase4ExtensionName.visibility == "cluster"
+      && phase4ExtensionName.addresses == [ ]
+      && builtins.length phase4ExtensionName.endpoints == 1
+      && (builtins.head phase4ExtensionName.endpoints).type == "custom";
     phase2Aliases =
       phase2ClusterView.network.addresses.ip.clusterAlias.provider == "reference"
       && phase2ClusterView.network.addresses.ip.clusterAlias.input == "clusterTarget"
