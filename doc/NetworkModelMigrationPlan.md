@@ -1,6 +1,9 @@
 # Network Model Migration Plan
 
-> **Status:** temporary migration plan. Delete this file after Phase 5 is complete.
+> **Status:** active migration sequencing document. This file records sequencing and
+> temporary implementation decisions; it does not override the permanent design docs.
+> After Phase 9 it is moved to `archive/provenance/NetworkModelMigrationPlan.md` and
+> marked non-authoritative for provenance.
 >
 > **Scope:** migrate ClusterConfig from the legacy address model to the address,
 > endpoint, and name model described in `AddressProviders.md`, `NodeAddresses.md`,
@@ -32,7 +35,7 @@ AI agents implementing this plan must follow these rules:
    Do not run the phase tests, fix failures, or expand scope until the review has happened.
 6. **Run the tests at every reviewed checkpoint.** At minimum, run `nix flake check` and the
    focused tests added for the current phase. Do not proceed with known failures.
-7. **Do not silently migrate unrelated modules.** Phase 5 is the migration phase;
+7. **Do not silently migrate unrelated modules.** Phases 5–8 are the migration phases;
    earlier phases must leave existing `serviceAddresses` consumers working unchanged.
 8. **Record answers to the questions in each phase before coding that phase.** The
    question lists are gates, not optional notes.
@@ -83,7 +86,8 @@ These decisions are already accepted:
 - `resolveAddress` returns the target provider's `resolve` result for the selected
   address.
 - `ClusterNetworks.md` remains deferred.
-- Existing `serviceAddresses` behaviour remains in place until Phase 5.
+- Existing `serviceAddresses` behaviour remains in place until Phase 6, when unfinished
+  Vault is quarantined and the active legacy surface is removed.
 
 ## Authorized framework changes
 
@@ -101,7 +105,8 @@ do not alter existing behaviour outside the new feature:
 - add address resolution to `eval.clusterConfig` in Phase 1;
 - add endpoint resolution after service selection in Phase 3;
 - add name aggregation and provider filtering after endpoint resolution in Phase 4;
-- remove `serviceAddresses` and `clusterlib.ip.*` in Phase 5.
+- remove `serviceAddresses` and `clusterlib.ip.*` in Phase 6 after unfinished Vault is
+  quarantined;
 
 Anything not listed here, or any change to existing framework behaviour caused by
 these additions, must be reported and approved first. In particular, changing
@@ -853,62 +858,428 @@ managed-name-without-provider warning are implemented. Endpoint name entries omi
 aggregation lives in `eval.clusterConfig` through a pure helper, not in a
 transformation. `nix flake check` passes with the focused name and provider fixtures.
 
-## Phase 5 — Migrate existing consumers and remove the legacy model
+## Phase 5 — Name-provider migration
 
-**Goal:** move production services and examples to the new model, remove the legacy
-`serviceAddresses`/`clusterlib.ip.*` surface, and delete this migration plan.
+**Goal:** migrate the built-in DNS/hosts service and any other name-producing consumer
+to `network.names`/`names.provide`/`network.nameProviders`. Do not migrate Vault or
+Kubernetes in this phase.
 
 ### Questions to answer before coding
 
 Record an answer for each question in this section before making implementation
 changes.
 
-1. What is the exact migration order for consumers: DNS/name providers, Vault,
-   Kubernetes/keepalived, examples, then option removal? State dependencies between
-   these migrations.
-2. Is there any temporary compatibility shim, or is every consumer migrated in one
-   change? The docs say there is no compatibility layer; confirm how that is enforced.
-3. How does the DNS service become a name provider using `network.names` and
-   `names.provide`, and which parts of `src/services/dns` are removed or rewritten?
-4. How is Vault migrated away from `serviceAddresses` to endpoints/targets?
-5. How are Kubernetes and its keepalived integration migrated away from their current
-   address handling?
-6. How are examples 05 and 06 migrated, and are other examples affected?
-7. When can `serviceAddresses` be removed from `src/options/options.nix` and
-   `src/options/nixosOptions.nix`, and when can `clusterlib.ip.*` be removed from
-   `src/lib.nix`?
-8. Which docs, examples, tests, and status lines must be updated when a consumer is
-   migrated? Include `NodeAddresses.md`, `AddressProviders.md`,
-   `ServiceEndpoints.md`, `NameProviders.md`, and `Decisions.md` as applicable.
-9. What checks prove no legacy consumer remains? Define searches for
-   `serviceAddresses`, `clusterlib.ip`, and old address helpers.
-10. What final validation proves the migration is complete enough to delete this
-    plan, and who confirms that deletion?
+1. Is the DNS service a `names.provide.dns` provider, a `network.nameProviders`
+   consumer, or both? State the exact filter and provider view it reads.
+2. How does the service include node FQDNs independently of endpoint names? Does it
+   retain `roles.hosts`, resolve node names through `network.names`, or add a separate
+   node-name view?
+3. What replaces `dns.customEntries`? Is it removed, retained as an explicit escape
+   hatch, or expressed through `hostname` endpoints?
+4. Does the active service remain `dns`, become `hosts`, or keep `simple-dns` as the
+   module name? State the module/service naming contract.
+5. How are unmanaged `hostname` names excluded from provider output while remaining in
+   `network.names`?
+6. Which focused tests prove the service consumes the provider view and does not
+   bypass the name/address model?
+7. Which permanent docs, status lines, and example references must be updated now, and
+   which wait for the example phase?
 
 ### Tasks
 
-- [ ] Migrate DNS/name-provider services.
-- [ ] Migrate Vault.
-- [ ] Migrate Kubernetes and keepalived integration.
-- [ ] Migrate examples 05 and 06 and any other affected examples.
-- [ ] Remove `serviceAddresses` from source and NixOS options.
-- [ ] Remove `clusterlib.ip.*` after the last consumer is gone.
-- [ ] Remove temporary compatibility helpers, if any were approved.
-- [ ] Update permanent docs and status lines.
-- [ ] Run final searches for legacy consumers.
-- [ ] Stop after the first implementation pass and report for directional review before final validation.
-- [ ] Run final validation.
-- [ ] Delete `doc/NetworkModelMigrationPlan.md`.
+- [ ] Add the `names.provide.dns` registration to the DNS/hosts service.
+- [ ] Rewrite the DNS/hosts module to consume `network.nameProviders`/`network.names`.
+- [ ] Decide and implement node-FQDN inclusion.
+- [ ] Remove or migrate `customEntries`.
+- [ ] Add focused tests for provider filtering, managed-only names, and node entries.
+- [ ] Update `ClusterServices.md`, `NameProviders.md`, and related status lines.
+- [ ] Leave Vault and Kubernetes on their existing surfaces.
+- [ ] Stop after the first implementation pass and report for directional review
+      before testing.
 
 ### Exit criteria
 
-- No production service or example uses `serviceAddresses` or `clusterlib.ip.*`.
-- DNS and name-provider services consume `network.names`/`names.provide`.
-- Vault consumes endpoint targets.
-- Kubernetes and keepalived use the new address/endpoint model.
-- All examples evaluate.
-- Permanent docs describe the implemented model without migration-only language.
-- `nix flake check` passes.
-- `git grep` finds no legacy consumer outside historical decision text.
-- The temporary migration plan has been deleted.
+- The DNS/hosts service consumes the name-provider view or explicitly documented name
+  aggregate.
+- Managed endpoint names are published; unmanaged names are not.
+- Node FQDN behavior is documented and tested.
+- `customEntries` is either removed or explicitly justified and documented.
+- No Vault or Kubernetes migration is included.
+- Focused tests and `nix flake check` pass.
+
+## Phase 6 — Quarantine unfinished Vault and remove the legacy surface
+
+**Goal:** remove the active `serviceAddresses`/`clusterlib.ip.*` surface as early as
+possible without pretending Vault is migrated. Vault is unfinished and is quarantined
+outside active evaluation.
+
+### Questions to answer before coding
+
+1. What exactly moves into `archive/unfinished/vault/`? Include the service module,
+   examples 05/06, and any Vault-only helper files.
+2. How is the inactive Vault module removed from the flake/module index and from
+   active documentation/module tables?
+3. Which active examples or tests still reference Vault, `serviceAddresses`, or
+   `clusterlib.ip.*`, and how are they removed or archived?
+4. Which fields in `src/options/options.nix`, `src/options/nixosOptions.nix`, and
+   `src/lib.nix` exist only for `serviceAddresses` and can now be removed?
+5. Which legacy helpers remain under `clusterlib.ip.*`, and what replaces them for
+   current examples and internal users?
+6. Which searches prove the active tree is clean while excluding `archive/`?
+7. What marker/status text communicates that Vault is unfinished rather than removed
+   because it was completed?
+
+### Tasks
+
+- [ ] Create `archive/unfinished/vault/README.md`.
+- [ ] Move the Vault service and examples 05/06 under
+      `archive/unfinished/vault/`.
+- [ ] Remove `clusterConfigModules.vault` from the active flake surface.
+- [ ] Remove active Vault references from `Readme.md`, `examples/readme.md`, and
+      `ClusterServices.md`.
+- [ ] Remove `serviceAddresses` from active options and the resolved machine/VM view.
+- [ ] Remove `clusterlib.ip.*` from active public helpers.
+- [ ] Keep Kubernetes `virtualIps` independent; do not remove it in this phase.
+- [ ] Add legacy searches that exclude `archive/` and historical decision text.
+- [ ] Stop after the first implementation pass and report for directional review
+      before testing.
+
+### Exit criteria
+
+- No active source, test, example, or flake module consumes `serviceAddresses`.
+- No active source or example exposes or consumes `clusterlib.ip.*`.
+- Vault code and examples are clearly archived as unfinished, not presented as
+  completed.
+- Kubernetes retains its own `virtualIps` surface until Phase 8.
+- Searches pass when `archive/` and historical `Decisions.md` text are excluded.
+- `nix flake check` passes for the active tree.
+
+
+## Phase 7 — Example curriculum review and implementation
+
+**Goal:** review the implemented feature set against the example set, define a
+progressive learning path, update existing examples one by one, and add the missing
+network-model examples. Do not use `serviceAddresses` or `clusterlib.ip.*`.
+
+The examples are a teaching path, not a feature dump. They should follow how a real
+cluster grows: start with a minimal deployment, add services and names, then
+high-availability addresses, then service-specific platforms and VMs.
+
+### Questions to answer before coding
+
+1. Which implemented features are currently demonstrated, which are only covered by
+   tests, and which have no user-facing example?
+2. Does the proposed progression match typical cluster growth: minimal cluster →
+   deployment mechanics → users/secrets → service networking → HA addresses →
+   Kubernetes → VMs?
+3. Which existing examples should be kept, updated, simplified, merged, or archived?
+4. What should the new active example 05 teach: service endpoints, managed names,
+   aliases, and DNS/name-provider consumption?
+5. What should the new active example 06 teach: address declarations, provider
+   selection, and keepalived/HA behavior?
+6. Which examples remain blocked by later service migrations? Example 07 waits for
+   Phase 8.
+7. What per-example evaluation and README checks are required?
+8. Which example index, links, status notes, and screenshots/diagrams need updating?
+
+### Feature inventory
+
+Before editing examples, record a matrix of implemented features and example coverage:
+
+- basic cluster, machine, user, service, selectors, and roles;
+- deployment, ISO creation, and format scripts;
+- Home Manager and per-user configuration;
+- secrets and certificate deployment;
+- address declarations, address types, and address providers;
+- endpoints, targets, serves, binds, dependencies, and visibility;
+- names, aliases, unmanaged `hostname` entries, and name providers;
+- DNS/hosts provisioning;
+- keepalived/VIP behavior;
+- Kubernetes;
+- VMs.
+
+The matrix should identify duplicate coverage, stale examples, and features that need
+a new example.
+
+### Learning progression
+
+Use the freed example numbers. The active path becomes:
+
+| Example | Topic | Progression |
+| --- | --- | --- |
+| `00` | Shared configuration | Common machine, user, and secret inputs |
+| `01` | Simple cluster | Minimal deployable cluster |
+| `02` | Format scripts | Deployment mechanics |
+| `03` | Home Manager | Per-user configuration |
+| `04` | Secret deployment | User and machine secrets |
+| `05` | Service endpoints and names | Service networking with managed names |
+| `06` | Addresses, providers, and HA | Static and VIP-backed address behavior |
+| `07` | Kubernetes | Service-specific platform after the certificate gate |
+| `08` | VMs | Hosted virtual machines |
+
+### Existing-example review
+
+Review each active example individually:
+
+- keep it if it still teaches a distinct concept;
+- update it to current APIs;
+- simplify it if it duplicates another example;
+- archive it if it is unfinished or redundant;
+- add a README for example 07.
+
+Examples 01–04 and 08 are updated in this phase. Example 07 is updated in Phase 8
+because it depends on Kubernetes and the certificate gate.
+
+### New active examples
+
+**05 — Service endpoints and names**
+
+Show:
+
+- a service endpoint declaration;
+- an `ip` target and port;
+- canonical names and aliases;
+- name-provider consumption and DNS/hosts output;
+- what replaces manual `/etc/hosts` or `customEntries` wiring.
+
+**06 — Addresses, address providers, and HA**
+
+Show:
+
+- address declarations;
+- provider selection such as `interface`, `known`, and `keepalived`;
+- a VIP-backed endpoint;
+- how endpoint visibility and names relate to the address;
+- what the user no longer has to wire manually.
+
+These examples should reuse the existing static-IP VM setup and not introduce a new
+infrastructure requirement.
+
+
+### Per-example quality gates
+
+Each active example must:
+
+- evaluate independently;
+- use only current public APIs;
+- have an accurate README that states what it teaches and what changed from the
+  preceding example;
+- avoid `serviceAddresses` and `clusterlib.ip.*`;
+- avoid stale migration comments and dead options;
+- avoid duplicating another example's purpose;
+- explain any feature it deliberately omits.
+
+### Tasks
+
+- [ ] Complete the feature-to-example inventory.
+- [ ] Update `examples/readme.md` with the progression, archived Vault status, and
+      active example links.
+- [ ] Update examples 01, 02, 03, 04, and 08 one at a time.
+- [ ] Add active example 05 for service endpoints and names.
+- [ ] Add active example 06 for addresses, providers, and HA.
+- [ ] Add a README for example 07 and mark its Kubernetes/address migration as
+      deferred to Phase 8.
+- [ ] Validate each active example independently.
+- [ ] Stop after the first implementation pass and report for directional review
+      before testing.
+
+### Exit criteria
+
+- The example curriculum is documented and follows progressive learning.
+- Every active example has a clear audience, purpose, and README.
+- New examples 05 and 06 teach the name/address model without legacy wiring.
+- Archived Vault examples are not presented as active examples.
+- Each active example evaluates with the current tree.
+- No active example uses removed APIs.
+
+## Gate — Pre-Kubernetes certificate-generation review
+
+This is an explicit review gate, not a migration phase and not implementation work.
+It prevents certificate-generation refactoring from being smuggled into the Kubernetes
+migration.
+
+### Entry condition
+
+Phase 7 is complete and Phase 8 has not started.
+
+### Review scope
+
+- `src/modules/certificates/clusterModule.nix`
+- `src/modules/certificates/options.nix`
+- `src/modules/certificates/generate-certs.sh`
+- `src/services/kubernetes/certificates/*`
+- Kubernetes account-to-certificate generation
+- example 07's `certificates.sets`
+
+### Required decision
+
+Record exactly one outcome in this plan before starting Phase 8:
+
+1. **Proceed as-is:** certificate generation is adequate for the Kubernetes migration.
+2. **Separate refactor:** certificate generation needs changes; pause this migration
+   and plan that refactor outside this plan.
+3. **Defer Kubernetes:** the Kubernetes migration is postponed.
+
+### Rule
+
+Do not refactor certificate generation as part of this migration plan. If the review
+selects option 2, Phase 8 stays blocked until the separate refactor is complete and the
+plan is updated.
+
+### Exit criteria
+
+- The review is recorded with a named decision.
+- No certificate refactor changes are included in the migration diff.
+- Phase 8 has an explicit approved starting point.
+
+
+## Phase 8 — Kubernetes/keepalived migration
+
+**Goal:** migrate Kubernetes and its keepalived integration to the endpoint/address
+model and update example 07. Phase 8 must not start unless the certificate gate has an
+approved decision.
+
+### Questions to answer before coding
+
+1. What endpoint represents the Kubernetes API, and which port/name/aliases does it
+   expose?
+2. How does the keepalived address provider replace `virtualIps`?
+3. How do per-machine `kubernetes.keepalived` interface and priority settings map to
+   the address-provider/endpoint model?
+4. How do HAProxy, certificate SANs, kubeconfig generation, and accounts consume the
+   resolved endpoint instead of `virtualIps`?
+5. Which Kubernetes options are removed, retained, or renamed?
+6. How does example 07 demonstrate the new model without certificate refactoring?
+7. What focused tests cover endpoint resolution, VIP address behavior, and role
+   selection?
+8. Which docs and status lines change now, and which wait for the final audit?
+
+### Tasks
+
+- [ ] Add the Kubernetes endpoint declaration.
+- [ ] Replace `virtualIps` with the endpoint/address-provider model where appropriate.
+- [ ] Migrate keepalived and HAProxy wiring.
+- [ ] Update certificate SANs and kubeconfig consumers through the endpoint.
+- [ ] Remove Kubernetes-specific legacy address handling.
+- [ ] Update example 07 and add its README.
+- [ ] Add focused tests.
+- [ ] Stop after the first implementation pass and report for directional review
+      before testing.
+
+### Exit criteria
+
+- Kubernetes exposes and consumes the new endpoint contract.
+- `virtualIps` is removed or fully replaced by the endpoint/address model.
+- Example 07 evaluates and demonstrates the new model.
+- No certificate-generation refactor is included; only the gate's approved outcome is
+  reflected.
+- Focused tests and `nix flake check` pass.
+
+## Phase 9 — Archive the migration plan
+
+**Goal:** preserve this migration record for provenance and remove it from the
+authoritative documentation tree. Do not delete it.
+
+### Tasks
+
+- [ ] Create `archive/README.md`.
+- [ ] Create `archive/provenance/README.md`.
+- [ ] Create `archive/provenance/NetworkModelMigrationPlan.md` by moving this file.
+- [ ] Add a non-authoritative banner to the archived plan.
+- [ ] Replace all deletion language with archival language.
+- [ ] Add a short historical-archive notice to the root `Readme.md`.
+- [ ] Update remaining links to the old path.
+- [ ] Keep `archive/unfinished/vault/` separate and clearly marked unfinished.
+- [ ] Stop after the first implementation pass and report for directional review
+      before final validation.
+
+### Exit criteria
+
+- The active tree no longer presents the migration plan as current guidance.
+- The plan is preserved at `archive/provenance/NetworkModelMigrationPlan.md`.
+- `archive/README.md` clearly states that archived material is non-authoritative.
+- No permanent document instructs readers to follow the migration plan.
+- The unfinished Vault material is separately marked and not mixed with provenanced
+  completed work.
+
+## Phase 10 — Final documentation-vs-implementation audit
+
+**Goal:** verify every active document and example against the finished
+implementation. This is the final phase.
+
+### Questions to answer before coding
+
+1. Which documents are authoritative, and which are historical or deferred?
+2. Which documented option paths, module names, and examples no longer match the code?
+3. Which status lines still say design draft, not implemented, migration-only, or
+   otherwise describe a prior migration phase?
+4. What searches prove no active legacy surface remains?
+5. Which examples need to be evaluated or archived before the audit is complete?
+6. Who confirms that the archive is provenance-only and the permanent docs are
+   accurate?
+
+### Audit checklist
+
+- [ ] `AddressProviders.md`
+- [ ] `NodeAddresses.md`
+- [ ] `ServiceEndpoints.md`
+- [ ] `NameProviders.md`
+- [ ] `Extensions.md`
+- [ ] `Decisions.md`
+- [ ] `ClusterServices.md`
+- [ ] `Concepts.md`
+- [ ] `GettingStarted.md`
+- [ ] `Usage.md`
+- [ ] `CheatSheet.md`
+- [ ] `VirtualMachines.md`
+- [ ] `Tooling.md`
+- [ ] `OpenIssues.md`
+- [ ] root `Readme.md`
+- [ ] all active example READMEs
+- [ ] `archive/README.md` and `archive/provenance/README.md`
+
+### Required searches
+
+Run searches for:
+
+```text
+serviceAddresses
+clusterlib.ip
+ip.staticIp
+ip.tag
+ip.openTcp
+ip.openUdp
+virtualIps
+simple-dns
+```
+
+Expected results:
+
+- no matches in active `src`, `tests`, or `examples` except explicitly approved
+  current APIs;
+- `virtualIps` absent after Phase 8;
+- legacy terms allowed only in historical `Decisions.md` text and `archive/`;
+- no active docs reference the archived migration plan as instructions.
+
+### Tasks
+
+- [ ] Update permanent docs to the implemented behavior.
+- [ ] Remove migration-only language and stale status banners.
+- [ ] Align example READMEs and module tables.
+- [ ] Evaluate every active example.
+- [ ] Run `nix flake check`.
+- [ ] Run `tests/tooling.sh`.
+- [ ] Run final legacy searches.
+- [ ] Confirm the archive is non-authoritative.
+- [ ] Stop after the first implementation pass and report for directional review
+      before final validation.
+
+### Exit criteria
+
+- Permanent docs match the implementation and contain no migration-only guidance.
+- All active examples evaluate.
+- No active source, test, or example uses removed APIs.
+- Legacy references remain only in historical decision text and `archive/`.
+- The migration plan is preserved for provenance and clearly non-authoritative.
+- `nix flake check` and `tests/tooling.sh` pass.
 
