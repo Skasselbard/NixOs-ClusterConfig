@@ -15,7 +15,7 @@ Common configurations (NixOS machine configs, SSH keys, password hashes) are sha
 | [04](./04-secretDeployment/) | Secret Deployment | Encrypted file secrets with the `secret-service` module and per-user permissions |
 | [08](./08-vms/) | Virtual Machines | Defining microVMs alongside machines, the microvm.nix backend, port forwarding, and VM state persistence with impermanence |
 
-> **Note:** Examples 05–07 (Vault, Kubernetes) use older configurations and have not been re-tested with the current version of ClusterConfig.
+> **Note:** Example 07 (Kubernetes) uses an older configuration and has not been re-tested with the current version of ClusterConfig. The unfinished Vault examples 05 and 06 are archived under [`archive/unfinished/vault/examples/`](../archive/unfinished/vault/examples/) and are not active examples.
 
 ## Prerequisites
 

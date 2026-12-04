@@ -274,4 +274,3 @@ When the service needs information that varies per machine (like network interfa
 | `dns` | `simple-dns` | — | Publishes managed endpoint and node names through `/etc/hosts`; optional static records |
 | `secrets` | `secret-service` | — | Deploys encrypted secrets to machines, decrypted at runtime by a systemd service |
 | `kubernetes` | `kubernetes` | (various) | Kubernetes control plane as systemd units (experimental) |
-| `vault` | `vault` | (various) | HashiCorp Vault cluster setup and initialization (experimental) |

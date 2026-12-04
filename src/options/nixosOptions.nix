@@ -12,7 +12,6 @@ let
   attrsOf = lib.types.attrsOf;
   listOf = lib.types.listOf;
   nullOr = lib.types.nullOr;
-  port = lib.types.port;
   raw = lib.types.raw;
   str = lib.types.str;
   submodule = lib.types.submodule;
@@ -282,51 +281,8 @@ let
       type = listOf str;
       example = [
         "kubernetes"
-        "vault"
       ];
       default = [ ];
-    };
-
-    serviceAddresses = mkOption {
-      description = "A list of attributes with service addresses (ip + port) for a service role and an additional config that is added to the nixosModules of the machine";
-      type = listOf (submodule {
-        options = {
-
-          role = mkOption {
-            description = ''
-              The role as known by the service. Only service known roles can be processed.
-            '';
-            type = str;
-          };
-
-          address = mkOption {
-            description = ''
-              An ip address used to expose the service.
-            '';
-            type = str; # TODO: use ip regex
-          };
-
-          port = mkOption {
-            description = ''
-              The port on witch to listen by the service.
-            '';
-            type = nullOr port;
-            default = null;
-          };
-
-        };
-      });
-      default = [ ];
-      example = ''
-        [
-          clusterlib.ip.staticIpV4OpenUdp
-          {
-            ip = "192.168.1.10";
-            role = "vault-api";
-            interface = "eth0";
-          }
-        ]'';
-
     };
 
     system = mkOption {

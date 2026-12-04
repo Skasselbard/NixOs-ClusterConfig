@@ -21,7 +21,6 @@ let
   splitString = lib.splitString;
 
   mkOption = lib.mkOption;
-  mkDefault = lib.mkDefault;
   attrsOf = lib.types.attrsOf;
   submodule = lib.types.submodule;
 
@@ -55,82 +54,6 @@ let
         };
     in
     lib.meta.addMetaAttrs mergedMeta drv;
-
-  ip = {
-
-    # only generate metaData with an empty config attribute
-    tag =
-      {
-        role,
-        address,
-        port ? null, # don't define port if not set, so the service can define a default port
-      }:
-      {
-        tag = if port == null then { inherit role address; } else { inherit role address port; };
-        config = { };
-      };
-
-    # generate metaData and open tcp port
-    openTcp =
-      {
-        role,
-        address,
-        port ? null, # don't define port if not set, so the service can define a default port
-      }:
-      {
-        tag = if port == null then { inherit role address; } else { inherit role address port; };
-        config.networking.firewall.allowedTCPPorts = [ port ];
-      };
-
-    # generate metadata and a config that
-    #   1. defines a single static address on the given interface
-    #   2. opens the given port for UDP connections in the firewall
-    staticIpV4OpenTcp =
-      {
-        role,
-        address,
-        port ? null, # don't define port if not set, so the service can define a default port
-        subnetPrefixLength ? 24,
-        interface,
-      }:
-      # TODO: assert address is an ipv4
-      if port == null then
-        {
-          tag = {
-            inherit role address;
-          };
-
-          config = {
-            networking.interfaces."${interface}" = mkDefault {
-              ipv4.addresses = [
-                {
-                  address = address;
-                  prefixLength = subnetPrefixLength;
-                }
-              ];
-            };
-          };
-        }
-      else
-        {
-          tag = {
-            inherit role address port;
-          };
-
-          config = {
-            networking.firewall.allowedTCPPorts = [ port ];
-            networking.interfaces."${interface}" = mkDefault {
-              ipv4.addresses = [
-                {
-                  address = address;
-                  prefixLength = subnetPrefixLength;
-                }
-              ];
-            };
-          };
-        };
-
-  };
 
   add = {
 
@@ -374,7 +297,6 @@ let
                       name = machineName;
                       ips = get.ips machineDefinition.nixosConfiguration.config;
                       fqdn = machineDefinition.nixosConfiguration.config.networking.fqdn;
-                      serviceAddresses = lists.forEach machineDefinition.serviceAddresses (entry: entry.tag);
                       services = lib.attrNames machineDefinition.services;
                       config = machineDefinition.nixosConfiguration.config;
                       network = {
@@ -408,7 +330,6 @@ let
                       name = vmName;
                       ips = get.ips vmDefinition.nixosConfiguration.config;
                       fqdn = vmDefinition.nixosConfiguration.config.networking.fqdn;
-                      serviceAddresses = lists.forEach vmDefinition.serviceAddresses (entry: entry.tag);
                       services = lib.attrNames vmDefinition.services;
                       config = vmDefinition.nixosConfiguration.config;
                       network = {
@@ -763,7 +684,6 @@ in
     eval
     forEachAttrIn
     get
-    ip
     machineType
     update
     ;

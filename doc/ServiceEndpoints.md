@@ -1,9 +1,9 @@
 # Service Endpoints
 
-> **Status:** design implemented through Phase 4. Endpoint types, exposure, serving-node
-> resolution, targets, binds, dependency bindings, name aggregation, and name-provider
-> filters are implemented. Production DNS and hosts consumers remain Phase 5 work. The
-> endpoint contract still replaces `serviceAddresses` in the final migration phase.
+> **Status:** implemented through Phase 6. Endpoint types, exposure, serving-node
+> resolution, targets, binds, dependency bindings, name aggregation, name-provider
+> filters, and the DNS/hosts consumer are implemented. The endpoint model replaces the
+> removed `serviceAddresses` surface; unfinished Vault is archived.
 
 An **endpoint** is the addressable surface a service offers. Endpoints serve several purposes:
 

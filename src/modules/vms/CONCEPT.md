@@ -286,7 +286,6 @@ This full integration is the **core value proposition** of VMs as a cluster modu
 | **host** | N/A (implicitly self-hosted) | FQDN resolving to a cluster machine path |
 | **deployment.targetHost** | Required | N/A |
 | **deployment.formatScript** | Optional | N/A |
-| **serviceAddresses** | Supported | Supported (same mechanism via IP extraction) |
 | **users** | Cluster + machine level | Cluster level + possible future per-VM level |
 | **packages** | `build`, `deploy`, `create`, `iso`, `format` | `build` only |
 | **colmena entry** | Yes | No |

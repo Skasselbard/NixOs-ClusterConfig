@@ -146,7 +146,6 @@ The flake provides these cluster config modules under `clusterConfigFlake.cluste
 | `secret-service` | Encrypted secret deployment with per-user, per-machine secret definitions |
 | `certificates` | TLS certificate generation scripts |
 | `kubernetes` | Kubernetes control plane as systemd units (experimental) |
-| `vault` | HashiCorp Vault cluster initialization scripts (experimental) |
 
 ## Assumptions
 

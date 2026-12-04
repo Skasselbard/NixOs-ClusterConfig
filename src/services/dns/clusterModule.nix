@@ -39,14 +39,5 @@ in
     };
 
     names.provide.dns = { entry, ... }: entry.addresses != [ ];
-
-    options.customEntries = mkOption {
-      description = "A list of additional entries that should be added to the ``/etc/hosts`` file.";
-      type = attrsOf str;
-      default = { };
-      example = {
-        "example.com" = "127.0.0.1";
-      };
-    };
   };
 }

@@ -13,7 +13,6 @@ let
   attrsOf = lib.types.attrsOf;
   listOf = lib.types.listOf;
   nullOr = lib.types.nullOr;
-  port = lib.types.port;
   raw = lib.types.raw;
   str = lib.types.str;
   strMatching = lib.types.strMatching;
@@ -271,22 +270,6 @@ let
         }'';
     };
 
-    serviceAddresses = mkOption {
-      description = "A list of attributes with service addresses (ip + port) for a service role and an additional config that is added to the nixosModules of the machine";
-      type = listOf (submodule serviceAddressType);
-      default = [ ];
-      example = ''
-        [
-          clusterlib.ip.staticIpV4OpenUdp
-          {
-            ip = "192.168.1.10";
-            role = "vault-api";
-            interface = "eth0";
-          }
-        ]'';
-
-    };
-
     nixosModules = mkOption {
       description = lib."machine specific config";
       type = listOf raw;
@@ -296,43 +279,6 @@ let
           boot.loader.systemd-boot.enable = true;
         }
       ];
-    };
-
-  };
-
-  serviceAddressType.options = {
-
-    tag = {
-
-      role = mkOption {
-        description = ''
-          The role as known by the service. Only service known roles can be processed.
-        '';
-        type = str;
-      };
-
-      address = mkOption {
-        description = ''
-          An ip address used to expose the service.
-        '';
-        type = str; # TODO: use ip regex
-      };
-
-      port = mkOption {
-        description = ''
-          The port on witch to listen by the service.
-        '';
-        type = nullOr port;
-        default = null;
-      };
-
-    };
-
-    config = mkOption {
-      description = ''
-        A config attribute that is added to the nixosModules of the machine.
-      '';
-      type = raw;
     };
 
   };

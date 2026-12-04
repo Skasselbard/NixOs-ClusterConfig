@@ -218,10 +218,9 @@
           imports = [ "${self}/src/modules/nixosAnywhere.nix" ];
         };
 
-        # Module to add scripts for vault initialization to the flake packages
-        vault.imports = [ "${self}/src/services/vault/vaultClusterModule.nix" ];
+        # Vault is unfinished and archived under archive/unfinished/vault/.
 
-        # Module to add scripts for vault initialization to the flake packages
+        # First-class virtual machine definitions.
         vms.imports = [ "${self}/src/modules/vms/clusterModule.nix" ];
       };
     };

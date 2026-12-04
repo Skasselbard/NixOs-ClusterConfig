@@ -983,17 +983,17 @@ rg -n --glob '!archive/**' --glob '!**/result/**' \
 
 ### Tasks
 
-- [ ] Create `archive/unfinished/vault/README.md`.
-- [ ] Move the Vault service and examples 05/06 under
+- [x] Create `archive/unfinished/vault/README.md`.
+- [x] Move the Vault service and examples 05/06 under
       `archive/unfinished/vault/`.
-- [ ] Remove `clusterConfigModules.vault` from the active flake surface.
-- [ ] Remove active Vault references from `Readme.md`, `examples/readme.md`, and
+- [x] Remove `clusterConfigModules.vault` from the active flake surface.
+- [x] Remove active Vault references from `Readme.md`, `examples/readme.md`, and
       `ClusterServices.md`.
-- [ ] Remove `serviceAddresses` from active options and the resolved machine/VM view.
-- [ ] Remove `clusterlib.ip.*` from active public helpers.
-- [ ] Keep Kubernetes `virtualIps` independent; do not remove it in this phase.
-- [ ] Add legacy searches that exclude `archive/` and historical decision text.
-- [ ] Stop after the first implementation pass and report for directional review
+- [x] Remove `serviceAddresses` from active options and the resolved machine/VM view.
+- [x] Remove `clusterlib.ip.*` from active public helpers.
+- [x] Keep Kubernetes `virtualIps` independent; do not remove it in this phase.
+- [x] Add legacy searches that exclude `archive/` and historical decision text.
+- [x] Stop after the first implementation pass and report for directional review
       before testing.
 
 ### Exit criteria
@@ -1005,6 +1005,12 @@ rg -n --glob '!archive/**' --glob '!**/result/**' \
 - Kubernetes retains its own `virtualIps` surface until Phase 8.
 - Searches pass when `archive/` and historical `Decisions.md` text are excluded.
 - `nix flake check` passes for the active tree.
+
+**Status:** Phase 6 implementation complete. Unfinished Vault and examples 05/06 are
+archived under `archive/unfinished/vault/`; the active flake no longer exposes Vault.
+`serviceAddresses`, `clusterlib.ip.*`, and `services.dns.customEntries` have been removed.
+Kubernetes `virtualIps` remains intentionally independent. The legacy search, `nix flake
+check`, and `tests/tooling.sh` pass.
 
 
 ## Phase 7 — Example curriculum review and implementation

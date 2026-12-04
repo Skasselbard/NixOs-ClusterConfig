@@ -66,7 +66,6 @@ Each machine definition has these key attributes:
 | `deployment.targetUser` | (Optional) The SSH user for deployment |
 | `deployment.formatScript` | (Optional) Format script for initial setup: `null`, `"disko"`, or a custom script |
 | `users` | (Optional) Machine-specific users in addition to cluster users |
-<!-- | `serviceAddresses` | (Optional) IP/port bindings for services | -->
 <!-- | `secrets` | (Optional) Secret definitions (when the secret-service module is loaded) | -->
 
 The `nixosModules` list contains standard NixOS modules — the same kind you would use in a standalone `nixosSystem` call. ClusterConfig adds additional modules during evaluation (e.g., hostname, user definitions, service modules).
