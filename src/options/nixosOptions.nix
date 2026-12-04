@@ -23,15 +23,36 @@ let
 
   addressMeta = import ./addressTypes.nix { inherit lib; };
 
-  nameTypeNames = builtins.attrNames config.extensions.nameTypes;
+  nameTypeNames = builtins.filter (
+    typeName:
+    let
+      typeDefinition = config.extensions.nameTypes.${typeName};
+    in
+    typeDefinition.endpoints.options != null || typeDefinition.node.options != null
+  ) (builtins.attrNames config.extensions.nameTypes);
+
+  # Endpoint entries and node-only name types need one flat resolved schema.
+  # Endpoint options win when both sources are supported; node-only types fall
+  # back to their node options.
+  resolvedNameOptions =
+    typeDefinition:
+    if typeDefinition.endpoints.options != null then
+      typeDefinition.endpoints.options
+    else
+      typeDefinition.node.options;
 
   nameEntryOptions =
     typeName:
     let
       typeDefinition = config.extensions.nameTypes.${typeName};
     in
-    typeDefinition.options
+    resolvedNameOptions typeDefinition
     // {
+      cluster = mkOption {
+        description = "Cluster that contributed this name.";
+        type = str;
+      };
+
       managed = mkOption {
         description = "Whether ClusterConfig expects a provider to realize this name.";
         type = lib.types.bool;
@@ -45,6 +66,12 @@ let
       endpoints = mkOption {
         description = "Full resolved endpoints contributing this name.";
         type = listOf raw;
+        default = [ ];
+      };
+
+      nodes = mkOption {
+        description = "Nodes contributing an intrinsic node name.";
+        type = listOf str;
         default = [ ];
       };
 

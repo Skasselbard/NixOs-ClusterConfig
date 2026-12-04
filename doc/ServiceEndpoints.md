@@ -40,7 +40,7 @@ providers read endpoints. Neither addresses nor names read services.
 | configure a cluster | cluster user | `clusters.<c>.services.<svc>.endpoints` | declare addresses, binds, overrides, and dependency bindings |
 | resolve | framework | after service selection | derive targets and names from addresses, paths, and type resolvers |
 | publish | other services and tooling | `clusterConfig.clusters.<c>.network.endpoints` | discover what the cluster exposes |
-| aggregate names | framework | after endpoint resolution | build `network.names` from endpoint names |
+| aggregate names | framework | after endpoint resolution | build `network.names` from endpoint and node names |
 | consume | service implementation | `clusterConfig.clusters.<c>.services.<svc>.endpoints` | configure listeners and dependencies |
 | realize | runtime and operator | listeners, firewall, DNS | the actual service |
 
@@ -792,27 +792,35 @@ config.extensions.nameTypes.dns = {
   description = "DNS names.";
   validateName = helpers.validateDnsName;
 
-  options = {
+  endpoints.options = {
     canonical = mkOption { type = bool; };
     aliases = mkOption { type = listOf str; default = [ ]; };
     aliasOf = mkOption { type = nullOr str; default = null; };
   };
+
+  node.options = {
+    canonical = mkOption { type = bool; default = true; };
+    aliases = mkOption { type = listOf str; default = [ ]; };
+  };
 };
 ```
 
-The name type’s `options` define only the **type-specific** fields of a name entry. Resolved
-entries are **flat**: the fields are inserted directly into `network.names.<nameType>.<fqdn>`,
-not nested under an `options` attribute. `validateName` is optional and validates the FQDN key.
+The name type’s `endpoints.options` and `node.options` define only the **type-specific** fields
+of a name entry. Resolved entries are **flat**: the fields are inserted directly into
+`network.names.<nameType>.<fqdn>`, not nested under an `options` attribute. `validateName` is
+optional and validates the FQDN key.
 
 The full name schema has three layers:
 
 | Field | Owner | Endpoint `names` result | `network.names` aggregate |
 | --- | --- | --- | --- |
 | `canonical`, `aliases`, `aliasOf` | name type | yes | yes |
+| `cluster` | framework | no | yes |
 | `managed` | framework | yes | yes |
 | `visibility` | framework | yes | yes |
 | `addresses` | framework | yes | yes |
 | `endpoints` | framework aggregate | no | yes |
+| `nodes` | framework aggregate | no | yes |
 
 - `managed` is a common framework field, not a `dns`-specific option. Endpoint types declare
   `expose.names.managed`; the framework injects it. `ip` names are managed; `hostname` names
@@ -820,14 +828,17 @@ The full name schema has three layers:
 - `visibility` is derived as the **effective** endpoint visibility. Users override it through
   the endpoint’s `intents.visibility`, not through a separate name option.
 - `addresses` contains the endpoints’ **target addresses**, never their per-node bind values.
+- `cluster` identifies the source cluster.
 - `endpoints` contains full resolved endpoint objects and exists only in the aggregate.
+- `nodes` contains node names for intrinsic node-name entries and is empty for endpoint names.
 - Name providers receive the complete **managed** aggregate entry, including these framework
   fields.
 - Unmanaged entries remain in `network.names` but are excluded before name-provider filtering.
 
-`network.names.<nameType>` and `names.provide.<nameType>` are generated only for registered
-name types. Unknown name types fail during evaluation. Future name types can define different
-type-specific fields; for example, a Unix socket name type need not have `aliases`.
+`network.names.<nameType>` exists when a name type declares `endpoints.options`,
+`node.options`, or both. `network.name.<nameType>` exists only for node-name support.
+`names.provide.<nameType>` is generated only for registered name types. Unknown name types
+fail during evaluation.
 
 ## Exposed names
 

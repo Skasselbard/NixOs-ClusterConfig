@@ -145,7 +145,7 @@ clusters.mycluster.services = {
 };
 ```
 
-The service's NixOS module (its `definition`) receives the resolved cluster information, so it can generate node-specific configuration from cluster-wide data. For example, the DNS service reads the IPs and hostnames of all nodes in the `hosts` role and writes them into each node's `/etc/hosts`.
+The service's NixOS module (its `definition`) receives the resolved cluster information, so it can generate node-specific configuration from cluster-wide data. For example, the DNS service consumes the filtered `network.nameProviders.dns` view and writes managed endpoint and node names into each node's `/etc/hosts`.
 
 Services can target machines only, VMs only, or both, by choosing the appropriate filter:
 

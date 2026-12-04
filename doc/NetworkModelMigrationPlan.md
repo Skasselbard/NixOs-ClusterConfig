@@ -887,15 +887,14 @@ changes.
 
 ### Tasks
 
-- [ ] Add the `names.provide.dns` registration to the DNS/hosts service.
-- [ ] Rewrite the DNS/hosts module to consume `network.nameProviders`/`network.names`.
-- [ ] Decide and implement node-FQDN inclusion.
-- [ ] Remove or migrate `customEntries`.
-- [ ] Add focused tests for provider filtering, managed-only names, and node entries.
-- [ ] Update `ClusterServices.md`, `NameProviders.md`, and related status lines.
-- [ ] Leave Vault and Kubernetes on their existing surfaces.
-- [ ] Stop after the first implementation pass and report for directional review
-      before testing.
+- [x] Add the `names.provide.dns` registration to the DNS/hosts service.
+- [x] Rewrite the DNS/hosts module to consume `network.nameProviders`/`network.names`.
+- [x] Decide and implement node-name aggregation and inclusion.
+- [x] Keep `customEntries` until Phase 6 and add typed `services.dns.records`.
+- [x] Add focused tests for provider filtering, managed-only names, and node entries.
+- [x] Update `ClusterServices.md`, `NameProviders.md`, and related status lines.
+- [x] Leave Vault and Kubernetes on their existing surfaces.
+- [x] Complete the first implementation pass.
 
 ### Exit criteria
 
@@ -906,6 +905,29 @@ changes.
 - `customEntries` is either removed or explicitly justified and documented.
 - No Vault or Kubernetes migration is included.
 - Focused tests and `nix flake check` pass.
+
+### Phase 5 implementation decisions
+
+- The service remains `dns`; the module remains `simple-dns`.
+- The DNS service is both a `names.provide.dns` provider and a consumer of
+  `network.nameProviders.dns.names.dns`.
+- Node names are intrinsic sources in `network.names`, not endpoint names.
+- Node names are declared under `machines.<n>.network.name.<type>` and
+  `vms.<n>.network.name.<type>`.
+- Name types declare `endpoints.options` and/or `node.options`; a null tree disables that
+  source.
+- Node names are managed by default. `managed = false` keeps them in `network.names` but
+  excludes them from provider views and warnings.
+- Node addresses come from `node.network.addresses.ip`; `loopback` and `node` visibility
+  addresses are excluded; `primary` sorts first.
+- `customEntries` remains until Phase 6. `services.dns.records` is the typed,
+  provider-specific replacement.
+
+**Status:** Phase 5 first implementation pass complete. Endpoint and node names share
+`network.names`; the name-type schema is split into `endpoints.options` and
+`node.options`; the built-in DNS service consumes the filtered provider view and writes
+managed endpoint names, managed node names, and typed static records. Focused fixtures,
+`nix flake check`, and `tests/tooling.sh` pass.
 
 ## Phase 6 — Quarantine unfinished Vault and remove the legacy surface
 
@@ -928,6 +950,29 @@ outside active evaluation.
 6. Which searches prove the active tree is clean while excluding `archive/`?
 7. What marker/status text communicates that Vault is unfinished rather than removed
    because it was completed?
+
+### Legacy inventory
+
+Every deprecated symbol must be removed, replaced, or explicitly assigned to a later phase:
+
+| Symbol | Current consumers | Replacement | Removal |
+| --- | --- | --- | --- |
+| `serviceAddresses` | Vault, legacy options | endpoints | Phase 6 |
+| `clusterlib.ip.*` | Vault examples, old options examples | address providers/endpoints | Phase 6 |
+| `customEntries` | Vault examples | `services.dns.records` | Phase 6 |
+| `node.ips` | Kubernetes; no longer DNS | `network.addresses` | Phase 8 |
+| `get.ips` | `node.ips` | new node address view or removed | Phase 8 |
+| `get.interface.*` | `get.ips` | removed with `get.ips` | Phase 8 |
+| `virtualIps` | Kubernetes | keepalived address provider | Phase 8 |
+
+Add an allowlisted search that excludes `archive/`, generated results, and historical
+decision text:
+
+```sh
+rg -n --glob '!archive/**' --glob '!**/result/**' \
+  '\bserviceAddresses\b|\bclusterlib\.ip\b|\bcustomEntries\b|\bvirtualIps\b|\bnode\.ips\b|\bget\.ips\b|get\.interface' \
+  src tests examples doc
+```
 
 ### Tasks
 

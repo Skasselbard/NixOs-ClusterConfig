@@ -33,6 +33,59 @@ let
 
   networkOptions = import ./networkOptions.nix { inherit lib config; };
 
+  nodeNameTypeNames = builtins.filter (
+    typeName: config.extensions.nameTypes.${typeName}.node.options != null
+  ) (builtins.attrNames config.extensions.nameTypes);
+
+  # Node names are opt-in per name type. The name type owns the type-specific
+  # declaration fields; the framework owns realization and address selection.
+  nodeNameOptions = listToAttrs (
+    forEach nodeNameTypeNames (
+      typeName:
+      let
+        typeDefinition = config.extensions.nameTypes.${typeName};
+      in
+      {
+        name = typeName;
+        value = mkOption {
+          description = "Node-name declaration for the '${typeName}' name type.";
+          type = submodule {
+            options = typeDefinition.node.options // {
+              managed = mkOption {
+                description = "Whether ClusterConfig expects a provider to realize this node name.";
+                type = lib.types.bool;
+                default = true;
+              };
+
+              addresses = mkOption {
+                description = "Address names contributing to this node name; null means every eligible IP address.";
+                type = nullOr (listOf str);
+                default = null;
+              };
+            };
+          };
+          default = { };
+        };
+      }
+    )
+  );
+
+  nodeNetworkOptions =
+    networkOptions.networkOptionsForScope "node"
+    // lib.optionalAttrs (nodeNameTypeNames != [ ]) {
+      name = mkOption {
+        description = ''
+          Node-name declarations, indexed by registered name type. A node name
+          contributes a framework-generated FQDN and optional aliases to
+          `network.names`.
+        '';
+        type = submodule {
+          options = nodeNameOptions;
+        };
+        default = { };
+      };
+    };
+
   endpointOptions = import ./endpointOptions.nix {
     inherit lib;
   };
@@ -152,7 +205,7 @@ let
         own option tree under network.<provider>.
       '';
       type = submodule {
-        options = networkOptions.networkOptionsForScope "node";
+        options = nodeNetworkOptions;
       };
       default = { };
     };

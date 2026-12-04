@@ -47,7 +47,7 @@ let
     }
   );
   missingSelector = buildCluster {
-    modules = [ modules.simple-dns ];
+    modules = [ modules.simple-dns modules.nameTypes.default ];
     domain = baseDomain // {
       clusters.lab = {
         machines.node = node;
@@ -59,7 +59,7 @@ let
     };
   };
   missingRole = buildCluster {
-    modules = [ modules.simple-dns ];
+    modules = [ modules.simple-dns modules.nameTypes.default ];
     domain = baseDomain // {
       clusters.lab = {
         machines.node = node;
@@ -74,6 +74,7 @@ let
     modules = [
       modules.vms
       modules.simple-dns
+      modules.nameTypes.default
       modules.nixos-anywhere
       ({ pkgs, clusterlib, ... }: {
         extensions.nodes.packages.shared = {
@@ -202,6 +203,7 @@ let
     modules = [
       modules.vms
       modules.simple-dns
+      modules.nameTypes.default
     ];
     domain = baseDomain // {
       clusters.lab = {
@@ -358,7 +360,7 @@ let
   remoteKeyScript = secretCluster.packages.x86_64-linux.lab.remote.secretsInstallKey.text;
   localKeyScript = secretCluster.packages.x86_64-linux.lab.local.secretsInstallKey.text;
   emptySelector = buildCluster {
-    modules = [ modules.simple-dns ];
+    modules = [ modules.simple-dns modules.nameTypes.default ];
     domain = baseDomain // {
       clusters.lab = {
         machines.node = node;
@@ -1245,6 +1247,156 @@ let
   phase4Names = phase4ClusterView.network.names;
 
   phase4ProviderView = phase4ClusterView.network.nameProviders.hosts;
+  phase5Cluster = buildCluster {
+    modules = [
+      modules.addressProviders.default
+      modules.endpointTypes.default
+      modules.nameTypes.default
+      modules.simple-dns
+      ({ ... }: {
+        extensions.clusterServices.demo = {
+          defaultModule = { };
+          endpoints = {
+            exposes.ip.api = {
+              required = true;
+              name = {
+                canonical = true;
+                prefix = "api";
+                aliases = [ "api-alias.example.com" ];
+              };
+              port = 8443;
+            };
+            exposes.hostname.db = {
+              required = false;
+              port = 5432;
+            };
+          };
+        };
+      })
+    ];
+    domain = baseDomain // {
+      clusters.lab = {
+        machines.node = node // {
+          nixosModules = node.nixosModules ++ [
+            { networking.extraHosts = "192.0.2.10 existing.example.com"; }
+          ];
+          network.interface.eth0.addresses = {
+            primary = {
+              ipv4 = {
+                address = "10.0.10.10";
+                prefixLength = 24;
+              };
+            };
+            secondary = {
+              ipv4 = {
+                address = "10.0.10.11";
+                prefixLength = 24;
+              };
+              intents.visibility = "public";
+            };
+            local = {
+              ipv4 = {
+                address = "127.0.0.1";
+                prefixLength = 8;
+              };
+              intents.visibility = "loopback";
+            };
+          };
+          network.name.dns = {
+            aliases = [ "node-alias.example.com" ];
+          };
+        };
+        services.demo = {
+          selectors = [ (filters.machineName "node") ];
+          endpoints.exposes.ip.api = {
+            address = { node = "primary"; };
+          };
+          endpoints.exposes.hostname.db = {
+            hostname = "db.example.com";
+          };
+        };
+        services.dns = {
+          selectors = [ (filters.machineName "node") ];
+          roles.hosts = [ (filters.machineName "node") ];
+          includeNodeNames = true;
+          records = {
+            "custom.example.com" = {
+              addresses = [ "192.0.2.50" ];
+              aliases = [ "custom-alias.example.com" ];
+            };
+          };
+        };
+      };
+    };
+  };
+
+  phase5ClusterView = phase5Cluster.nixosConfigurations.lab-node.config.clusterConfig.clusters.lab;
+
+  phase5Names = phase5ClusterView.network.names;
+  phase5ProviderView = phase5ClusterView.network.nameProviders.dns;
+  phase5Hosts = phase5Cluster.nixosConfigurations.lab-node.config.networking.extraHosts;
+
+  phase5NoNodeNamesCluster = buildCluster {
+    modules = [
+      modules.addressProviders.default
+      modules.endpointTypes.default
+      modules.nameTypes.default
+      modules.simple-dns
+      ({ ... }: {
+        extensions.clusterServices.demo = {
+          defaultModule = { };
+          endpoints.exposes.ip.api = {
+            required = true;
+            name = {
+              canonical = true;
+              prefix = "api";
+            };
+            port = 8443;
+          };
+        };
+      })
+    ];
+    domain = baseDomain // {
+      clusters.lab = {
+        machines.node = node // {
+          network.interface.eth0.addresses.primary = {
+            ipv4 = {
+              address = "10.0.11.10";
+              prefixLength = 24;
+            };
+          };
+          network.interface.eth0.addresses.secondary = {
+            ipv4 = {
+              address = "10.0.11.11";
+              prefixLength = 24;
+            };
+          };
+          network.name.dns = {
+            addresses = [ "primary" ];
+            managed = false;
+          };
+        };
+        services.demo = {
+          selectors = [ (filters.machineName "node") ];
+          endpoints.exposes.ip.api = {
+            address = { node = "primary"; };
+          };
+        };
+        services.dns = {
+          selectors = [ (filters.machineName "node") ];
+          roles.hosts = [ (filters.machineName "node") ];
+          includeNodeNames = false;
+        };
+      };
+    };
+  };
+
+  phase5NoNodeNamesView =
+    phase5NoNodeNamesCluster.nixosConfigurations.lab-node.config.clusterConfig.clusters.lab;
+  phase5NoNodeNamesHosts =
+    phase5NoNodeNamesCluster.nixosConfigurations.lab-node.config.networking.extraHosts;
+
+
 
   phase4NonBooleanProviderCluster = buildCluster {
     modules = [
@@ -1343,7 +1495,7 @@ let
       modules.nameTypes.default
       ({ lib, ... }: {
         extensions.nameTypes.custom = {
-          options = {
+          endpoints.options = {
             label = lib.mkOption {
               type = lib.types.str;
             };
@@ -2316,7 +2468,59 @@ in
       && phase4ExtensionName.visibility == "cluster"
       && phase4ExtensionName.addresses == [ ]
       && builtins.length phase4ExtensionName.endpoints == 1
-      && (builtins.head phase4ExtensionName.endpoints).type == "custom";
+      && (builtins.head phase4ExtensionName.endpoints).type == "custom"
+      && !(phase4ExtensionNameCluster.domain.clusters.lab.machines.node.network.name ? custom);
+    phase5Names =
+      let
+        nodeName = phase5Names.dns."node.lab.example.com";
+        nodeAlias = phase5Names.dns."node-alias.example.com";
+        api = phase5Names.dns."api.demo.lab.example.com";
+      in
+      nodeName.cluster == "lab"
+      && nodeName.canonical
+      && nodeName.managed
+      && nodeName.visibility == "cluster"
+      && nodeName.nodes == [ "node" ]
+      && nodeName.endpoints == [ ]
+      && builtins.length nodeName.addresses == 2
+      && (builtins.head nodeName.addresses).ipv4.address == "10.0.10.10"
+      && (builtins.elemAt nodeName.addresses 1).ipv4.address == "10.0.10.11"
+      && nodeAlias.cluster == "lab"
+      && nodeAlias.canonical == false
+      && nodeAlias.aliasOf == "node.lab.example.com"
+      && nodeAlias.nodes == [ "node" ]
+      && builtins.length nodeAlias.addresses == 2
+      && api.cluster == "lab"
+      && api.nodes == [ ]
+      && builtins.length api.endpoints == 1;
+    phase5Provider =
+      builtins.attrNames phase5ProviderView.names == [ "dns" ]
+      && phase5ProviderView.names.dns ? "node.lab.example.com"
+      && phase5ProviderView.names.dns ? "node-alias.example.com"
+      && phase5ProviderView.names.dns ? "api.demo.lab.example.com"
+      && phase5ProviderView.names.dns ? "api-alias.example.com"
+      && !(phase5ProviderView.names.dns ? "db.example.com")
+      && phase5ProviderView.service.name == "dns"
+      && phase5ProviderView.service.includeNodeNames;
+    phase5Hosts =
+      lib.hasInfix "10.0.10.10 node.lab.example.com" phase5Hosts
+      && lib.hasInfix "10.0.10.11 node.lab.example.com" phase5Hosts
+      && lib.hasInfix "10.0.10.10 node-alias.example.com" phase5Hosts
+      && lib.hasInfix "10.0.10.10 api.demo.lab.example.com" phase5Hosts
+      && lib.hasInfix "10.0.10.10 api-alias.example.com" phase5Hosts
+      && lib.hasInfix "192.0.2.10 existing.example.com" phase5Hosts
+      && lib.hasInfix "192.0.2.50 custom.example.com" phase5Hosts
+      && lib.hasInfix "192.0.2.50 custom-alias.example.com" phase5Hosts
+      && !(lib.hasInfix "127.0.0.1" phase5Hosts)
+      && !(lib.hasInfix "db.example.com" phase5Hosts);
+    phase5NoNodeNames =
+      builtins.length phase5NoNodeNamesView.network.names.dns."node.lab.example.com".addresses == 1
+      && phase5NoNodeNamesView.network.names.dns."node.lab.example.com".managed == false
+      && (builtins.head phase5NoNodeNamesView.network.names.dns."node.lab.example.com".addresses).ipv4.address
+      == "10.0.11.10"
+      && !(phase5NoNodeNamesView.network.nameProviders.dns.names.dns ? "node.lab.example.com")
+      && lib.hasInfix "10.0.11.10 api.demo.lab.example.com" phase5NoNodeNamesHosts
+      && !(lib.hasInfix "node.lab.example.com" phase5NoNodeNamesHosts);
     phase2Aliases =
       phase2ClusterView.network.addresses.ip.clusterAlias.provider == "reference"
       && phase2ClusterView.network.addresses.ip.clusterAlias.input == "clusterTarget"

@@ -4,37 +4,46 @@
   ...
 }:
 let
-  # imports
-  flatten = lib.lists.flatten;
-  remove = lib.lists.remove;
-  forEach = lib.lists.forEach;
-
-  # get the service config
   cfg = config.clusterConfig.clusters.this.services.dns;
 
-  # Get the hosts role from our service
-  # Information about all machines that are assigned to this role in our cluster can be found here
-  # TODO: hosts from other clusters could be added as well
-  hosts = cfg.roles.hosts;
+  # The DNS service is a name provider. It consumes the filtered provider view
+  # rather than reading roles or raw node IPs directly.
+  provider = config.clusterConfig.clusters.this.network.nameProviders.dns or { names = { }; };
+  names = provider.names.dns or { };
 
-  # get a list of ips excluding dhcp configurations
-  parseRealIps =
-    ips:
+  sortedNames = names: lib.sort builtins.lessThan names;
+
+  addressStrings =
+    address:
+    if builtins.isString address then
+      [ address ]
+    else
+      lib.optional ((address.ipv4 or null) != null) address.ipv4.address
+      ++ lib.optional ((address.ipv6 or null) != null) address.ipv6.address;
+
+  nameLines =
+    name:
+    entry:
+    lib.concatMap (address: map (ip: "${ip} ${name}") (addressStrings address)) (entry.addresses or [ ]);
+
+  namesLines = lib.concatMap (
+    name: nameLines name names.${name}
+  ) (sortedNames (builtins.attrNames names));
+
+  recordsLines = lib.concatMap (
+    name:
     let
-      ipList = flatten (lib.attrsets.mapAttrsToList (name: value: value) ips);
+      record = cfg.records.${name};
     in
-    remove "dhcp" ipList;
+    lib.concatMap (address: [ "${address} ${name}" ]) record.addresses
+    ++ lib.concatMap (
+      alias: lib.concatMap (address: [ "${address} ${alias}" ]) record.addresses
+    ) record.aliases
+  ) (sortedNames (builtins.attrNames cfg.records));
 
-  # transform the hosts into host-file entries
-  entryList = flatten (
-    forEach hosts (host: forEach (parseRealIps host.ips) (ip: "${ip} ${host.name} ${host.fqdn}"))
-    # ++ builtins.attrValues (forEachAttrIn cfg.customEntries (hostName: ip: "${ip} ${hostName}"))
-  );
-
-  # merge the entry list into a line separated string
-  entries = (builtins.concatStringsSep "\n" entryList);
+  entries = lib.unique (namesLines ++ recordsLines);
 
 in
 {
-  config.networking.extraHosts = entries;
+  config.networking.extraHosts = builtins.concatStringsSep "\n" entries;
 }

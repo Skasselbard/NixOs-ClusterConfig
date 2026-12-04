@@ -133,14 +133,15 @@ The flake provides these cluster config modules under `clusterConfigFlake.cluste
 
 | Module | Description |
 | --- | --- |
-| `default` | Bundle of `home-manager`, `nixos-anywhere`, `colmena`, `vms`, the built-in endpoint types, and the built-in address types and providers |
+| `default` | Bundle of `home-manager`, `nixos-anywhere`, `colmena`, `vms`, the built-in endpoint types, name types, and address types and providers |
 | `addressTypes` | Built-in address types: `ip`; included through the default address-provider bundle |
 | `addressProviders` | Built-in address providers: `interface`, `match`, `bridge`, `inference`, `known`, `reference`, `nodeAddress`, `keepalived`; included in `default` |
 | `endpointTypes` | Built-in endpoint types: `ip`, `hostname`, `unix`; included in `default` |
+| `nameTypes` | Built-in name types: `dns`; included in `default` |
 | `home-manager` | Adds `homeManagerModules` option to user definitions |
 | `nixos-anywhere` | Adds `create` and `format` deployment scripts per machine |
 | `colmena` | Generates a colmena hive definition and adds the `colmena` app to the flake |
-| `simple-dns` | Populates `/etc/hosts` on selected machines with static IPs from the cluster |
+| `simple-dns` | Populates `/etc/hosts` with managed endpoint and node names |
 | `vms` | First-class virtual machine definitions; VMs are injected into their host's NixOS configuration using [microvm.nix](https://github.com/microvm-nix/microvm.nix) |
 | `secret-service` | Encrypted secret deployment with per-user, per-machine secret definitions |
 | `certificates` | TLS certificate generation scripts |

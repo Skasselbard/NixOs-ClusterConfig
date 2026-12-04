@@ -1,10 +1,9 @@
 # Name Providers
 
-> **Status:** design implemented through Phase 4. Name types, `network.names`
-> aggregation, endpoint-name framework metadata, name-provider filters, and the minimal
-> `network.nameProviders` view are implemented. Production DNS and hosts consumers
-> remain Phase 5 work. Broader cluster networks are deferred; see
-> [Cluster Networks](ClusterNetworks.md).
+> **Status:** design implemented through Phase 5. Name types, endpoint and node
+> name aggregation, `network.names`/`network.nameProviders`, and the built-in
+> `simple-dns` name provider are implemented. Broader cluster networks are
+> deferred; see [Cluster Networks](ClusterNetworks.md).
 
 Addresses answer “which IP does this node have”. Names answer “what is this thing called, and
 who makes that name resolvable”. They are separate concerns: a name may exist for a node whose
@@ -27,9 +26,10 @@ while a `hostname` target carries `hostname`; see
 
 | Layer | Who | Location | Purpose |
 | --- | --- | --- | --- |
-| derive names | service maintainer | endpoint type and `ip.name`/`hostname` settings | give endpoints stable names |
-| customize | cluster user | `clusters.<c>.services.<svc>.endpoints.exposes.<type>.<name>` | override name settings or visibility |
-| aggregate | framework | `clusterConfig.clusters.<c>.network.names` | complete name → endpoints/addresses view |
+| derive endpoint names | service maintainer | endpoint type and `ip.name`/`hostname` settings | give endpoints stable names |
+| derive node names | cluster user | `machines.<n>.network.name.<type>` / `vms.<n>.network.name.<type>` | give nodes an intrinsic name |
+| customize | cluster user | `clusters.<c>.services.<svc>.endpoints.exposes.<type>.<name>` | override endpoint name settings or visibility |
+| aggregate | framework | `clusterConfig.clusters.<c>.network.names` | complete endpoint and node name → addresses view |
 | configure a provider | cluster user | `clusters.<c>.services.<name>` | configure the provider service like any other service |
 | publish | name-provider service | `network.nameProviders.<service>` | filtered names exposed to the provider module |
 | realize | name provider | node modules or deployment artifacts | make names resolvable |
@@ -96,27 +96,36 @@ config.extensions.nameTypes.dns = {
   description = "DNS names.";
   validateName = helpers.validateDnsName;
 
-  options = {
+  endpoints.options = {
     canonical = mkOption { type = bool; };
     aliases = mkOption { type = listOf str; default = [ ]; };
     aliasOf = mkOption { type = nullOr str; default = null; };
+  };
+
+  node.options = {
+    canonical = mkOption { type = bool; default = true; };
+    aliases = mkOption { type = listOf str; default = [ ]; };
   };
 };
 ```
 
 `validateName` is optional and receives the FQDN key. It must return the name or throw.
 
-The name type’s `options` define only the **type-specific** fields of a resolved name entry.
-Resolved entries are **flat**: the fields are inserted directly into
-`network.names.<nameType>.<name>`.
+`endpoints.options` defines the **type-specific** fields of endpoint name entries and the flat resolved `network.names` entries. `node.options` defines the type-specific fields users may configure for node names. A `null` options tree means the name type does not support that source; an empty attribute set means the source is supported but has no type-specific fields. A name type must declare at least one source.
+
+`network.names.<nameType>` exists when either source is supported. `network.name.<nameType>` exists only when `node.options` is declared. An endpoint resolver that returns a name type without `endpoints.options` fails during evaluation.
+
+Resolved entries are **flat**: the fields are inserted directly into `network.names.<nameType>.<name>`.
 
 | Field | Owner | Endpoint `names` result | `network.names` aggregate |
 | --- | --- | --- | --- |
 | `canonical`, `aliases`, `aliasOf` | name type | yes | yes |
+| `cluster` | framework | no | yes |
 | `managed` | framework | yes | yes |
 | `visibility` | framework | yes | yes |
 | `addresses` | framework | yes | yes |
 | `endpoints` | framework aggregate | no | yes |
+| `nodes` | framework aggregate | no | yes |
 
 `managed` is common framework metadata, not a `dns`-specific option. Endpoint types declare
 `expose.names.managed` (default `true`; `hostname` sets `false`); the framework injects the
@@ -134,7 +143,7 @@ type-specific fields; for example, a Unix socket name type need not have `aliase
 
 ## Exposed names
 
-Names are derived from endpoints, not declared separately. For `ip`:
+Endpoint names are derived from endpoints, not declared separately. For `ip`:
 
 ```nix
 name = {
@@ -157,6 +166,7 @@ Names are aggregated per type as a complete flat list:
 
 ```nix
 network.names.dns."api.kubernetes.lab.example.com" = {
+  cluster = "lab";
   canonical = true;
   managed = true;
   visibility = "cluster";
@@ -164,9 +174,11 @@ network.names.dns."api.kubernetes.lab.example.com" = {
   addresses = [ <target address object> ];
   aliases = [ "k8s-api.lab.example.com" ];
   aliasOf = null;
+  nodes = [ ];
 };
 
 network.names.dns."k8s-api.lab.example.com" = {
+  cluster = "lab";
   canonical = false;
   managed = true;
   visibility = "cluster";
@@ -174,6 +186,7 @@ network.names.dns."k8s-api.lab.example.com" = {
   addresses = [ <target address object> ];
   aliases = [ ];
   aliasOf = "api.kubernetes.lab.example.com";
+  nodes = [ ];
 };
 ```
 
@@ -187,6 +200,31 @@ network.names.dns."k8s-api.lab.example.com" = {
 - `visibility` is the **minimum** across contributing endpoints.
 - A managed and unmanaged endpoint claiming the same FQDN is a conflict.
 - External dependency bindings are not aggregated.
+
+## Node names
+
+Nodes contribute intrinsic names to the same aggregate. They are not endpoints and do not use `endpoints`.
+
+```nix
+machines.node1.network.name.dns = {
+  canonical = true;
+  aliases = [ "node1" ];
+  addresses = null; # all eligible IP addresses
+  managed = true;
+};
+```
+
+- The canonical name is the node FQDN.
+- `aliases` become separate alias entries with `aliasOf` pointing at the canonical FQDN.
+- `addresses = null` selects all node `ip` addresses.
+- `addresses = [ "primary" ]` selects by address name.
+- `loopback` and `node` visibility addresses are excluded.
+- An address named `primary` is ordered first.
+- `managed = true` by default and uses the normal provider filter and warning behavior.
+- `managed = false` keeps the entries in `network.names` but excludes them from provider views and warnings.
+- Node entries carry `nodes = [ "node1" ]`, `endpoints = [ ]`, and `cluster`.
+
+Node names are an intrinsic source, not an address-provider feature.
 
 The minimum uses the order:
 
@@ -294,10 +332,10 @@ The filters do not need to be the same.
 Rules:
 
 - `names.provide.<type>` receives the full, flat aggregate entry for that type, including
-  `managed`, `visibility`, `endpoints`, and `addresses`.
+  `cluster`, `managed`, `visibility`, `endpoints`, `nodes`, and `addresses`.
 - Filters are invoked only for managed entries, so `managed` is always `true` in the entry they
-  receive; unmanaged entries are excluded before filtering and never appear in
-  `network.nameProviders`.
+  receive; unmanaged entries and `managed = false` node names are excluded before filtering and
+  never appear in `network.nameProviders`.
 - The filter must return a boolean.
 - A provider must not mutate `clusterConfig`.
 - A provider must not read its own `network.nameProviders.<self>` output.
@@ -309,12 +347,12 @@ Rules:
 
 ## Hosts provider
 
-The hosts provider writes `/etc/hosts` entries on selected nodes. It is a normal service with
-`names.provide.dns`.
+The built-in `simple-dns` module registers a service named `dns` and writes `/etc/hosts`
+entries on selected nodes. It is a normal service with `names.provide.dns`.
 
 ```nix
-config.extensions.clusterServices.hosts = {
-  defaultModule = import ./hosts.nix;
+config.extensions.clusterServices.dns = {
+  defaultModule = import ./staticDns.nix;
   roles = [ "hosts" ];
 
   options = {
@@ -324,41 +362,60 @@ config.extensions.clusterServices.hosts = {
     };
   };
 
-  names.provide.dns = {
-    name,
-    entry,
-    settings,
-    clusterConfig,
-  }: entry.addresses != [ ];
+  names.provide.dns = { entry, settings, ... }:
+    let
+      roleNodeNames = map (node: node.name) settings.roles.hosts;
+      nodeAllowed =
+        roleNodeNames == [ ]
+        || lib.all (nodeName: builtins.elem nodeName roleNodeNames) entry.nodes;
+    in
+    entry.addresses != [ ]
+    && (entry.nodes == [ ] || settings.includeNodeNames && nodeAllowed);
 };
 ```
 
 ```nix
-clusters.lab.services.hosts = {
+clusters.lab.services.dns = {
   selectors = [ filters.clusterNodes ];
   roles.hosts = [ filters.clusterNodes ];
   includeNodeNames = true;
 };
 ```
 
-The hosts module reads:
+The DNS module reads:
 
-- `network.nameProviders.hosts.names.dns` for managed DNS names with addresses;
-- `network.nameProviders.hosts.service.roles.hosts` for node FQDNs to include;
-- `network.nameProviders.hosts.service.selectors` to know which nodes receive entries;
-- `network.nameProviders.hosts.service.includeNodeNames` to include or omit node FQDNs.
+- `network.nameProviders.dns.names.dns` for managed endpoint and node names with addresses;
+- `network.nameProviders.dns.service.roles.hosts` to optionally restrict node names;
+- `network.nameProviders.dns.service.includeNodeNames` to include or omit node names.
 
 Contract:
 
 1. Write only managed names that have at least one address.
-2. Unmanaged `hostname` entries are excluded before filtering; they have no address to write.
+2. Unmanaged `hostname` entries and `managed = false` node names are excluded before filtering.
 3. Write one entry per FQDN. Do not expand the canonical `aliases` field.
 4. Include IPv4 and IPv6 entries.
 5. Merge with existing `networking.extraHosts`; never modify `localhost`.
-6. Emit deterministic ordering: sort by FQDN, then address family and address.
+6. Emit deterministic ordering; node addresses are ordered with `primary` first.
 7. Apply only on nodes matched by `selectors`.
-8. Include node FQDNs selected by `roles.hosts` when `includeNodeNames = true`.
+8. Include managed node names when `includeNodeNames = true`; when `roles.hosts` is non-empty,
+   only node names whose `nodes` source is in that role are published.
 9. Report duplicate or conflicting names at aggregation time; do not silently overwrite.
+
+## Static DNS records
+
+The built-in DNS service also accepts provider-specific static records:
+
+```nix
+services.dns.records = {
+  "example.com" = {
+    addresses = [ "127.0.0.1" ];
+    aliases = [ "example.test" ];
+  };
+};
+```
+
+These are written directly by the DNS provider. They are not endpoint names and do not appear in
+`network.names`; use addresses and endpoints when a name should participate in the network model.
 
 ## Evaluation
 
@@ -371,7 +428,7 @@ definition.
 | service selection | initial evaluation | selected services on nodes |
 | address resolution | current cluster definition | resolved address view |
 | endpoint resolution | selected services and address view | resolved endpoints |
-| name aggregation | resolved endpoints | `network.names` |
+| name aggregation | resolved endpoints and node addresses | `network.names` |
 | name filtering | managed aggregate entries | provider-specific filtered names |
 | provider view | filtered names | `network.nameProviders` |
 | final node evaluation | all of the above | final node configuration |

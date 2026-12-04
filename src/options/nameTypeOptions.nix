@@ -1,6 +1,7 @@
-# Name-type registry. A name type owns only the type-specific flat fields of a
-# resolved name entry. The framework owns `managed`, while the aggregate adds
-# `visibility`, `endpoints`, and `addresses`.
+# Name-type registry. A name type owns the type-specific fields for endpoint
+# names and, when supported, the user-facing options for node names. The
+# framework owns `managed`, `visibility`, `addresses`, `endpoints`, `nodes`,
+# and `cluster` on resolved entries.
 { lib, optionTreeValueWorkaround }:
 
 let
@@ -8,9 +9,23 @@ let
   mkOption = lib.mkOption;
 
   attrsOf = lib.types.attrsOf;
+  nullOr = lib.types.nullOr;
   raw = lib.types.raw;
   str = lib.types.str;
   submodule = lib.types.submodule;
+
+  # A null options tree means the name type does not support that source.
+  # An empty attribute set means it supports the source but has no
+  # type-specific fields.
+  scopeOptions = mkOption {
+    description = "Type-specific option declarations for this name source, or null when unsupported.";
+    type = nullOr (attrsOf optionTreeValueWorkaround);
+    default = null;
+  };
+
+  scopeType = submodule {
+    options.options = scopeOptions;
+  };
 
   nameTypeSubmodule = submodule {
     options = {
@@ -20,13 +35,15 @@ let
         default = "";
       };
 
-      options = mkOption {
-        description = ''
-          Option declarations for the type-specific fields of one flat name
-          entry. They must not declare framework fields such as `managed`,
-          `visibility`, `endpoints`, or `addresses`.
-        '';
-        type = attrsOf optionTreeValueWorkaround;
+      endpoints = mkOption {
+        description = "Endpoint-name support and the type-specific resolved entry schema.";
+        type = scopeType;
+        default = { };
+      };
+
+      node = mkOption {
+        description = "Node-name support and the user-facing declaration schema.";
+        type = scopeType;
         default = { };
       };
 

@@ -309,11 +309,11 @@ and the framework uses `"cluster"` when neither is set.
 
 ### 7. Name Types (`extensions.nameTypes`)
 
-Register a name type. Built-in `dns` defines the flat type-specific fields of a DNS name entry. A
-name type defines only its type-specific resolved entry schema and an optional FQDN validator;
-entries are flat in `network.names.<nameType>`. Endpoint resolution adds `managed`,
-`visibility`, and `addresses`; the aggregate adds `endpoints`. See
-[Name Providers](NameProviders.md#name-types).
+Register a name type. Built-in `dns` defines the flat type-specific fields of endpoint names and
+the declaration fields for node names. A name type defines only its type-specific option trees
+and an optional FQDN validator; entries are flat in `network.names.<nameType>`. Endpoint
+resolution adds `managed`, `visibility`, and `addresses`; the aggregate adds `cluster`,
+`endpoints`, and `nodes`. See [Name Providers](NameProviders.md#name-types).
 
 ```nix
 {
@@ -321,7 +321,7 @@ entries are flat in `network.names.<nameType>`. Endpoint resolution adds `manage
     description = "DNS names.";
     validateName = helpers.validateDnsName;
 
-    options = {
+    endpoints.options = {
       canonical = lib.mkOption { type = lib.types.bool; };
       aliases = lib.mkOption {
         type = lib.types.listOf lib.types.str;
@@ -332,9 +332,24 @@ entries are flat in `network.names.<nameType>`. Endpoint resolution adds `manage
         default = null;
       };
     };
+
+    node.options = {
+      canonical = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+      };
+      aliases = lib.mkOption {
+        type = lib.types.listOf lib.types.str;
+        default = [ ];
+      };
+    };
   };
 }
 ```
+
+`endpoints.options` and `node.options` default to `null`. A `null` tree disables that name
+source for the type; an empty attribute set enables it without type-specific fields. At least
+one source must be declared.
 
 ### 8. Transformations (`extensions.transformations`)
 

@@ -1,11 +1,9 @@
 # Pure name aggregation used by `eval.clusterConfig`.
 #
-# Endpoint resolution already produced flat name entries with framework-owned
-# `managed`, `visibility`, and `addresses`. This module groups those entries by
-# name type and FQDN, merges duplicate contributions, and exposes full resolved
-# endpoint objects in the aggregate. Endpoint name entries deliberately contain
-# no `endpoints` field, so aggregate entries can point at full endpoint objects
-# without creating a recursive structure.
+# Endpoint resolution produces flat endpoint-name entries. Node declarations
+# contribute intrinsic node names with their own addresses. This module groups
+# both sources by name type and FQDN, merges duplicate contributions, and
+# exposes full resolved endpoint objects plus source metadata in the aggregate.
 { lib }:
 
 let
@@ -16,15 +14,27 @@ let
   helpers = import ./endpointHelpers.nix { inherit lib; };
 
   frameworkNameFields = [
+    "cluster"
     "managed"
     "visibility"
     "addresses"
     "endpoints"
+    "nodes"
   ];
 
   sortedNames = names: lib.sort builtins.lessThan names;
 
   typeSpecific = entry: removeAttrs entry frameworkNameFields;
+
+  # Endpoint entries and node-only name types need one flat resolved schema.
+  # Endpoint options win when both sources are supported; node-only types fall
+  # back to their node options.
+  resolvedOptions =
+    typeDefinition:
+    if typeDefinition.endpoints.options != null then
+      typeDefinition.endpoints.options
+    else
+      typeDefinition.node.options;
 
   endpointKey = endpoint: "${endpoint.service}/${endpoint.type}/${endpoint.name}";
 
@@ -43,7 +53,7 @@ let
         (lib.evalModules {
           modules = [
             {
-              options = typeDefinition.options;
+              options = resolvedOptions typeDefinition;
               config = typeSpecific entry;
             }
           ];
@@ -63,6 +73,7 @@ let
       nameTypes,
       typeName,
       name,
+      clusterName,
       contributions,
     }:
     let
@@ -79,6 +90,8 @@ let
       conflicting = builtins.filter (entry: typeSpecific entry != fields || entry.managed != managed) (
         builtins.tail entries
       );
+      endpointContributions = builtins.filter (contribution: contribution ? endpoint) contributions;
+      nodeContributions = builtins.filter (contribution: contribution ? nodeName) contributions;
       endpointMap = builtins.listToAttrs (
         map (
           contribution:
@@ -89,9 +102,10 @@ let
             name = endpointKey endpoint;
             value = endpoint;
           }
-        ) contributions
+        ) endpointContributions
       );
       endpointObjects = map (key: endpointMap.${key}) (sortedNames (builtins.attrNames endpointMap));
+      nodes = sortedNames (lists.unique (map (contribution: contribution.nodeName) nodeContributions));
       addresses = lists.unique (lib.concatMap (entry: entry.addresses or [ ]) entries);
       visibility = lib.foldl' helpers.minVisibility "public" (map (entry: entry.visibility) entries);
     in
@@ -100,7 +114,13 @@ let
     else
       fields
       // {
-        inherit managed visibility addresses;
+        inherit
+          managed
+          visibility
+          addresses
+          nodes
+          ;
+        cluster = clusterName;
         endpoints = endpointObjects;
       };
 
@@ -153,6 +173,133 @@ let
       ) (builtins.attrNames services)
     );
 
+  nodeDefinitionFor =
+    { config, clusterName, nodeName }:
+    let
+      clusterDefinition = config.domain.clusters.${clusterName};
+    in
+    if builtins.hasAttr nodeName clusterDefinition.machines then
+      clusterDefinition.machines.${nodeName}
+    else if builtins.hasAttr nodeName (clusterDefinition.vms or { }) then
+      clusterDefinition.vms.${nodeName}
+    else
+      throw "clusterConfig: node '${nodeName}' does not exist in cluster '${clusterName}'";
+
+  # Build node-name contributions from a node's declaration and its resolved
+  # IP addresses. Node names are an intrinsic source: they are not endpoints,
+  # but they share the same aggregate and provider contract.
+  nodeNameContributions =
+    {
+      config,
+      clusterName,
+      nameTypes,
+      nodeName,
+      node,
+    }:
+    let
+      nodeDefinition = nodeDefinitionFor { inherit config clusterName nodeName; };
+      nameDeclarations = nodeDefinition.network.name or { };
+      nodeAddresses = node.network.addresses.ip or { };
+      visibilityOf = address: address.intents.visibility or "cluster";
+      eligibleAddressNames = builtins.attrNames (
+        lib.filterAttrs (_: address: !(helpers.isLocalVisibility (visibilityOf address))) nodeAddresses
+      );
+    in
+    lib.concatMap (
+      typeName:
+      let
+        typeDefinition = nameTypes.${typeName};
+        nodeOptions = typeDefinition.node.options;
+      in
+      if nodeOptions == null then
+        [ ]
+      else
+        let
+          declaration = nameDeclarations.${typeName} or { };
+          resolvedTypeOptions = resolvedOptions typeDefinition;
+          requestedAddresses = declaration.addresses or null;
+          unknownAddresses =
+            if requestedAddresses == null then
+              [ ]
+            else
+              builtins.filter (addressName: !(builtins.hasAttr addressName nodeAddresses)) requestedAddresses;
+          localAddresses =
+            if requestedAddresses == null then
+              [ ]
+            else
+              builtins.filter (
+                addressName:
+                builtins.hasAttr addressName nodeAddresses
+                && !(builtins.elem addressName eligibleAddressNames)
+              ) requestedAddresses;
+          selectedAddressNames =
+            if requestedAddresses == null then
+              eligibleAddressNames
+            else
+              builtins.filter (addressName: builtins.elem addressName eligibleAddressNames) requestedAddresses;
+          selectedAddresses = map (addressName: {
+            inherit addressName;
+            value = nodeAddresses.${addressName};
+          }) selectedAddressNames;
+          sortedAddresses = lib.sort (
+            left: right:
+            let
+              leftPrimary = left.addressName == "primary";
+              rightPrimary = right.addressName == "primary";
+            in
+            if leftPrimary != rightPrimary then leftPrimary else builtins.lessThan left.addressName right.addressName
+          ) selectedAddresses;
+          addresses = map (entry: entry.value) sortedAddresses;
+          visibility = lib.foldl' helpers.minVisibility "public" (
+            map (entry: visibilityOf entry.value) sortedAddresses
+          );
+          canonical = declaration.canonical or true;
+          aliases = declaration.aliases or [ ];
+          typeFields = builtins.intersectAttrs resolvedTypeOptions (
+            removeAttrs declaration [
+              "managed"
+              "addresses"
+            ]
+          );
+          commonEntry = typeFields // {
+            managed = declaration.managed;
+            inherit visibility addresses;
+          };
+          canonicalEntries =
+            if canonical then
+              [
+                {
+                  name = node.fqdn;
+                  entry = commonEntry // lib.optionalAttrs (resolvedTypeOptions ? aliasOf) { aliasOf = null; };
+                }
+              ]
+            else
+              [ ];
+          aliasEntries = map (alias: {
+            name = alias;
+            entry =
+              commonEntry
+              // lib.optionalAttrs (resolvedTypeOptions ? canonical) { canonical = false; }
+              // lib.optionalAttrs (resolvedTypeOptions ? aliases) { aliases = [ ]; }
+              // lib.optionalAttrs (resolvedTypeOptions ? aliasOf) {
+                aliasOf = if canonical then node.fqdn else null;
+              };
+          }) aliases;
+        in
+        if requestedAddresses != null && unknownAddresses != [ ] then
+          throw "clusterConfig: node '${nodeName}' references unknown node address(es): ${
+            lib.concatStringsSep ", " unknownAddresses
+          }"
+        else if requestedAddresses != null && localAddresses != [ ] then
+          throw "clusterConfig: node '${nodeName}' node name cannot use loopback or node-local address(es): ${
+            lib.concatStringsSep ", " localAddresses
+          }"
+        else if sortedAddresses == [ ] then
+          [ ]
+        else
+          map (entry: entry // { inherit nodeName; nameTypeName = typeName; }) (canonicalEntries ++ aliasEntries)
+    ) (builtins.attrNames nameTypes);
+
   resolve =
     {
       config,
@@ -164,8 +311,9 @@ let
       nameTypes = config.extensions.nameTypes;
       endpoints = cluster.network.endpoints or { };
       services = cluster.services or { };
+      nodes = cluster.nodes or { };
 
-      contributions = lib.concatMap (
+      endpointContributions = lib.concatMap (
         serviceName:
         let
           serviceEndpoints = endpoints.${serviceName} or { };
@@ -185,6 +333,8 @@ let
               nameTypeName:
               if !(builtins.hasAttr nameTypeName nameTypes) then
                 throw "clusterConfig: endpoint ${serviceName}.${typeName}.${endpointName} returned unregistered name type '${nameTypeName}'"
+              else if nameTypes.${nameTypeName}.endpoints.options == null then
+                throw "clusterConfig: endpoint ${serviceName}.${typeName}.${endpointName} returned name type '${nameTypeName}', which does not support endpoint names"
               else
                 lib.mapAttrsToList (name: entry: {
                   inherit
@@ -198,6 +348,21 @@ let
           ) (builtins.attrNames typeEndpoints)
         ) (builtins.attrNames serviceEndpoints)
       ) (builtins.attrNames endpoints);
+
+      nodeContributions = lib.concatMap (
+        nodeName:
+        nodeNameContributions {
+          inherit
+            config
+            clusterName
+            nameTypes
+            nodeName
+            ;
+          node = nodes.${nodeName};
+        }
+      ) (sortedNames (builtins.attrNames nodes));
+
+      contributions = endpointContributions ++ nodeContributions;
 
       grouped = lib.foldl' (
         state: contribution:
@@ -218,7 +383,7 @@ let
         builtins.mapAttrs (
           name: contributionsForName:
           mergeContributions {
-            inherit nameTypes typeName name;
+            inherit nameTypes typeName name clusterName;
             contributions = contributionsForName;
           }
         ) entries

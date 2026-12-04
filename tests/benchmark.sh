@@ -17,7 +17,7 @@ for nodes in 1 4 8; do
         };
       }) names);
       c = f.lib.buildCluster {
-        modules = [ f.clusterConfigModules.simple-dns ];
+        modules = [ f.clusterConfigModules.simple-dns f.clusterConfigModules.nameTypes.default ];
         domain = { suffix = \"example.com\"; clusters.lab = {
           inherit machines;
           services.dns = { selectors = [ f.lib.filters.clusterMachines ]; roles.hosts = [ f.lib.filters.clusterMachines ]; };

@@ -27,6 +27,7 @@ let
   reservedProviderNames = [
     "addresses"
     "endpoints"
+    "name"
     "names"
     "nameProviders"
   ];
@@ -132,20 +133,60 @@ let
     "managed"
     "visibility"
     "endpoints"
+    "nodes"
+    "cluster"
     "addresses"
+  ];
+
+  reservedNodeNameOptionNames = [
+    "managed"
+    "visibility"
+    "endpoints"
+    "nodes"
+    "cluster"
+    "addresses"
+    "aliasOf"
   ];
 
   nameTypeRegistryChecks = map (
     nameTypeName:
     let
       nameType = nameTypes.${nameTypeName};
-      conflicts = builtins.filter (name: builtins.elem name reservedNameEntryNames) (
-        builtins.attrNames nameType.options
-      );
+      endpointOptions = nameType.endpoints.options;
+      nodeOptions = nameType.node.options;
+      endpointConflicts =
+        if endpointOptions == null then
+          [ ]
+        else
+          builtins.filter (name: builtins.elem name reservedNameEntryNames) (
+            builtins.attrNames endpointOptions
+          );
+      nodeConflicts =
+        if nodeOptions == null then
+          [ ]
+        else
+          builtins.filter (name: builtins.elem name reservedNodeNameOptionNames) (
+            builtins.attrNames nodeOptions
+          );
+      unknownNodeOptions =
+        if endpointOptions == null || nodeOptions == null then
+          [ ]
+        else
+          builtins.filter (name: !(builtins.hasAttr name endpointOptions)) (builtins.attrNames nodeOptions);
     in
-    if conflicts != [ ] then
-      throw "clusterConfig: name type '${nameTypeName}' must not declare framework fields: ${
-        lib.concatStringsSep ", " conflicts
+    if endpointOptions == null && nodeOptions == null then
+      throw "clusterConfig: name type '${nameTypeName}' must declare endpoints.options, node.options, or both"
+    else if endpointConflicts != [ ] then
+      throw "clusterConfig: name type '${nameTypeName}' endpoint options must not declare framework fields: ${
+        lib.concatStringsSep ", " endpointConflicts
+      }"
+    else if nodeConflicts != [ ] then
+      throw "clusterConfig: name type '${nameTypeName}' node options must not declare framework fields: ${
+        lib.concatStringsSep ", " nodeConflicts
+      }"
+    else if unknownNodeOptions != [ ] then
+      throw "clusterConfig: name type '${nameTypeName}' node options are not part of its endpoint entry schema: ${
+        lib.concatStringsSep ", " unknownNodeOptions
       }"
     else if nameType.validateName != null && !(builtins.isFunction nameType.validateName) then
       throw "clusterConfig: name type '${nameTypeName}' validateName must be a function"
