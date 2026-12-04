@@ -681,8 +681,8 @@ Mixed local and non-local targets on one node are an error because one bind cann
 **Consequences:**
 
 - `network.names.dns` is the current aggregate.
-- Name entries are flat; name type options define only type-specific fields.
-- `managed` is a framework field; `visibility` and `addresses` are endpoint-name framework fields; `endpoints` is aggregate-only.
+- Name entries are flat; name type `entry.options` define the final type-specific fields.
+- `managed` is a framework field; `visibility` and `addresses` are endpoint-name framework fields; `endpoints` and `nodes` are aggregate-only.
 - Endpoint-level name entries carry type-specific fields plus `managed`, `visibility`, and `addresses`; they do not carry `endpoints`. The aggregate adds `endpoints` as full resolved endpoint objects, so consumers do not have to resolve a path.
 - `visibility` is derived from the effective endpoint visibility: an explicit endpoint `intents.visibility` wins, otherwise the endpoint type supplies the fallback (`ip` minimum target address visibility, `hostname` `"cluster"`, `unix` `"node"`, extension default `"cluster"`).
 - `addresses` contains target addresses, never per-node bind values.
@@ -718,7 +718,7 @@ Mixed local and non-local targets on one node are an error because one bind cann
 
 ## D35: Name types are extension types
 
-**Decision:** name types are registered under `extensions.nameTypes.<type>`. A name type defines `endpoints.options` for type-specific endpoint and aggregate entry fields, `node.options` for node-name declaration fields, and an optional FQDN validator. A `null` option tree disables that source; at least one source must be declared. Built-in `dns` defines `canonical`, `aliases`, and `aliasOf` for endpoints and `canonical` plus `aliases` for nodes. Endpoint types declare whether their names are managed through `expose.names.managed`; the framework adds `managed` to entries, and the name aggregate adds `cluster`, `visibility`, `endpoints`, `nodes`, and `addresses`. `network.names.<nameType>` exists when either source is supported; `network.name.<nameType>` exists only for node-name support; `names.provide.<nameType>` exists only for registered name types.
+**Decision:** name types are registered under `extensions.nameTypes.<type>`. A name type defines the required final flat `entry.options` schema, optional `endpoints.options` and `node.options` declaration schemas, and an optional FQDN validator. A `null` endpoint schema does not disable endpoint names; a `null` node schema disables the node declaration path. Built-in `dns` defines `canonical`, `aliases`, and `aliasOf` for entries and endpoints, and `canonical` plus `aliases` for node declarations. Endpoint types declare whether their names are managed through `expose.names.managed`; the framework adds `managed` to entries, and the name aggregate adds `cluster`, `visibility`, `endpoints`, `nodes`, and `addresses`. All entries are normalized against `entry.options`, so a wrong source shape fails during evaluation. `network.names.<nameType>` exists for every registered name type; `network.name.<nameType>` exists only for node-name support; `names.provide.<nameType>` exists only for registered name types.
 
 **Context:** names are not only a string: DNS names need canonical/alias semantics, while other name types may need service/protocol data or no aliases at all.
 
@@ -731,7 +731,7 @@ Mixed local and non-local targets on one node are an error because one bind cann
 
 **Consequences:**
 
-- Resolved name entries are flat; name type `options` define only type-specific fields, and an optional `validateName` validates the FQDN key.
+- Resolved name entries are flat; name type `entry.options` define the final type-specific fields, and an optional `validateName` validates the FQDN key.
 - `managed` is a framework name-entry field, not a name-type option. Endpoint types declare it through `expose.names.managed`.
 - `visibility`, `endpoints`, and `addresses` are added by the name aggregate; `endpoints` contains full resolved endpoint objects and is absent from endpoint-level name entries.
 - Unknown name types are evaluation errors.

@@ -96,6 +96,12 @@ config.extensions.nameTypes.dns = {
   description = "DNS names.";
   validateName = helpers.validateDnsName;
 
+  entry.options = {
+    canonical = mkOption { type = bool; };
+    aliases = mkOption { type = listOf str; default = [ ]; };
+    aliasOf = mkOption { type = nullOr str; default = null; };
+  };
+
   endpoints.options = {
     canonical = mkOption { type = bool; };
     aliases = mkOption { type = listOf str; default = [ ]; };
@@ -111,9 +117,21 @@ config.extensions.nameTypes.dns = {
 
 `validateName` is optional and receives the FQDN key. It must return the name or throw.
 
-`endpoints.options` defines the **type-specific** fields of endpoint name entries and the flat resolved `network.names` entries. `node.options` defines the type-specific fields users may configure for node names. A `null` options tree means the name type does not support that source; an empty attribute set means the source is supported but has no type-specific fields. A name type must declare at least one source.
+`entry.options` is the required final flat schema for every `network.names` entry. It is owned by
+the name-type maintainer and is not user-facing.
 
-`network.names.<nameType>` exists when either source is supported. `network.name.<nameType>` exists only when `node.options` is declared. An endpoint resolver that returns a name type without `endpoints.options` fails during evaluation.
+`endpoints.options` and `node.options` are optional source declaration schemas:
+
+- `endpoints.options = null` means no separate endpoint declaration schema exists; endpoint
+  names are still accepted and must match `entry.options`.
+- `node.options = null` means node declarations for this type are disabled.
+- An empty attribute set declares a source without type-specific fields.
+
+All endpoint and node contributions are normalized against `entry.options`. A wrong shape fails
+during `lib.evalModules`.
+
+`network.names.<nameType>` always exists for a registered name type. The node declaration path
+`clusters.<c>.machines.<n>.network.name.<nameType>` exists only when `node.options` is declared.
 
 Resolved entries are **flat**: the fields are inserted directly into `network.names.<nameType>.<name>`.
 
@@ -242,16 +260,8 @@ types default to `"cluster"` unless they provide their own fallback.
 A service becomes a name provider by declaring `names.provide.<nameType>`:
 
 ```nix
-config.extensions.clusterServices.hosts = {
-  defaultModule = import ./hosts.nix;
-  roles = [ "hosts" ];
-
-  options = {
-    includeNodeNames = lib.mkOption {
-      type = lib.types.bool;
-      default = true;
-    };
-  };
+config.extensions.clusterServices.exampleProvider = {
+  defaultModule = import ./exampleProvider.nix;
 
   names.provide.dns = {
     name,
@@ -353,40 +363,20 @@ entries on selected nodes. It is a normal service with `names.provide.dns`.
 ```nix
 config.extensions.clusterServices.dns = {
   defaultModule = import ./staticDns.nix;
-  roles = [ "hosts" ];
 
-  options = {
-    includeNodeNames = lib.mkOption {
-      type = lib.types.bool;
-      default = true;
-    };
-  };
-
-  names.provide.dns = { entry, settings, ... }:
-    let
-      roleNodeNames = map (node: node.name) settings.roles.hosts;
-      nodeAllowed =
-        roleNodeNames == [ ]
-        || lib.all (nodeName: builtins.elem nodeName roleNodeNames) entry.nodes;
-    in
-    entry.addresses != [ ]
-    && (entry.nodes == [ ] || settings.includeNodeNames && nodeAllowed);
+  names.provide.dns = { entry, ... }: entry.addresses != [ ];
 };
 ```
 
 ```nix
 clusters.lab.services.dns = {
   selectors = [ filters.clusterNodes ];
-  roles.hosts = [ filters.clusterNodes ];
-  includeNodeNames = true;
 };
 ```
 
 The DNS module reads:
 
-- `network.nameProviders.dns.names.dns` for managed endpoint and node names with addresses;
-- `network.nameProviders.dns.service.roles.hosts` to optionally restrict node names;
-- `network.nameProviders.dns.service.includeNodeNames` to include or omit node names.
+- `network.nameProviders.dns.names.dns` for managed endpoint and node names with addresses.
 
 Contract:
 
@@ -397,8 +387,7 @@ Contract:
 5. Merge with existing `networking.extraHosts`; never modify `localhost`.
 6. Emit deterministic ordering; node addresses are ordered with `primary` first.
 7. Apply only on nodes matched by `selectors`.
-8. Include managed node names when `includeNodeNames = true`; when `roles.hosts` is non-empty,
-   only node names whose `nodes` source is in that role are published.
+8. Include all managed node names with addresses.
 9. Report duplicate or conflicting names at aggregation time; do not silently overwrite.
 
 ## Static DNS records

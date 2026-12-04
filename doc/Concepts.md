@@ -139,7 +139,6 @@ Services are configured in the cluster definition:
 clusters.mycluster.services = {
   dns = {
     selectors = [ filters.clusterNodes ];    # which nodes get this service
-    roles.hosts = [ filters.clusterNodes ];  # named groups of nodes
     # 'definition' and 'extraConfig' are optional overrides
   };
 };
@@ -154,19 +153,16 @@ services = {
   # Target only machines
   dnsForMachines = {
     selectors = [ filters.clusterMachines ];
-    roles.hosts = [ filters.clusterMachines ];
   };
 
   # Target only VMs
   dnsForVMs = {
     selectors = [ filters.clusterVms ];
-    roles.hosts = [ filters.clusterVms ];
   };
 
   # Target all nodes (machines + VMs)
   dnsForAll = {
     selectors = [ filters.clusterNodes ];
-    roles.hosts = [ filters.clusterNodes ];
   };
 };
 ```

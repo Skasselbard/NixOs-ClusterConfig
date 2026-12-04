@@ -72,7 +72,6 @@
               # Services
               services = {
                 dns = {
-                  roles.hosts = [ filters.clusterMachines ];
                   selectors = [ filters.clusterMachines ];
                 };
               };

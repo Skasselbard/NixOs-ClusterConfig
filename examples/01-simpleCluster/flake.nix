@@ -103,15 +103,10 @@
               #
               # Each service has:
               #   - selectors: filters that decide which machines RECEIVE the service module
-              #   - roles: named groups of machines the service uses for its logic
               services = {
                 dns = {
-                  # The "hosts" role: all machines matching these filters contribute
-                  # their static IPs to the DNS hosts file.
-                  roles.hosts = [ filters.clusterNodes ];
-
-                  # Selectors: machines matching these filters get the DNS service
-                  # NixOS module injected (i.e., they receive the /etc/hosts entries).
+                  # The DNS service publishes managed endpoint and node names to
+                  # /etc/hosts on the selected nodes.
                   selectors = [ filters.clusterNodes ];
                 };
               };

@@ -53,19 +53,6 @@ let
         machines.node = node;
         services.dns = {
           selectors = [ (filters.machineName "missing") ];
-          roles.hosts = [ ];
-        };
-      };
-    };
-  };
-  missingRole = buildCluster {
-    modules = [ modules.simple-dns modules.nameTypes.default ];
-    domain = baseDomain // {
-      clusters.lab = {
-        machines.node = node;
-        services.dns = {
-          selectors = [ ];
-          roles.hosts = [ (filters.vmName "missing") ];
         };
       };
     };
@@ -121,7 +108,6 @@ let
           users.betaUser.systemConfig.isNormalUser = true;
           services.dns = {
             selectors = [ filters.clusterNodes ];
-            roles.hosts = [ filters.clusterNodes ];
           };
           machines.other = node;
           vms.guest = node // {
@@ -213,7 +199,6 @@ let
         };
         services.dns = {
           selectors = [ filters.clusterNodes ];
-          roles.hosts = [ filters.clusterNodes ];
         };
       };
     };
@@ -366,7 +351,6 @@ let
         machines.node = node;
         services.dns = {
           selectors = [ ];
-          roles.hosts = [ ];
         };
       };
     };
@@ -1235,7 +1219,6 @@ let
         };
         services.hosts = {
           selectors = [ (filters.machineName "node") ];
-          includeNodeNames = true;
         };
       };
     };
@@ -1317,8 +1300,6 @@ let
         };
         services.dns = {
           selectors = [ (filters.machineName "node") ];
-          roles.hosts = [ (filters.machineName "node") ];
-          includeNodeNames = true;
           records = {
             "custom.example.com" = {
               addresses = [ "192.0.2.50" ];
@@ -1384,8 +1365,6 @@ let
         };
         services.dns = {
           selectors = [ (filters.machineName "node") ];
-          roles.hosts = [ (filters.machineName "node") ];
-          includeNodeNames = false;
         };
       };
     };
@@ -1495,7 +1474,7 @@ let
       modules.nameTypes.default
       ({ lib, ... }: {
         extensions.nameTypes.custom = {
-          endpoints.options = {
+          entry.options = {
             label = lib.mkOption {
               type = lib.types.str;
             };
@@ -2095,7 +2074,6 @@ in
     dottedNode = failed dottedNode.nixosConfigurations;
     invalidSelector = failed missingSelector.nixosConfigurations;
     missingFilterPath = failed (filters.resolve [ (filters.machineName "missing") ] "lab" { domain.clusters.lab.machines = { }; });
-    invalidRole = failed missingRole.nixosConfigurations;
     duplicateHostVm = failed duplicateHost.nixosConfigurations;
     crossClusterHosting = hosted.networking.extraHosts == guest.networking.extraHosts
       && builtins.elem "dns" guest.clusterConfig.clusters.this.nodes.this.services;
@@ -2110,7 +2088,7 @@ in
       && (builtins.head guest.microvm.interfaces).id == "test"
       && hosted.microvm.vcpu == guest.microvm.vcpu
       && (builtins.head hosted.microvm.interfaces).mac == "02:00:00:00:00:01";
-    guestRole = builtins.length guest.clusterConfig.clusters.this.services.dns.roles.hosts == 2;
+    guestServiceSelected = builtins.length guest.clusterConfig.clusters.this.services.dns.selectors == 2;
     hostHasNoGuestService = !(cluster.domain.clusters.alpha.machines.host.services ? dns);
     scopesMachine =
       cluster.packages.x86_64-linux.alpha.host ? shared
@@ -2186,7 +2164,6 @@ in
       cluster.flakeInfo.clusters.alpha.machines.host.type == "machine"
       && cluster.flakeInfo.clusters.beta.vms.guest.type == "vm"
       && cluster.flakeInfo.clusters.beta.services ? dns
-      && cluster.flakeInfo.clusters.beta.services.dns.roles == [ "hosts" ]
       && builtins.any (
         entry: entry.name == "alpha-host" && entry.clusterName == "alpha" && entry.type == "machine"
       ) cluster.flakeInfo.nixosConfigurations;
@@ -2500,8 +2477,10 @@ in
       && phase5ProviderView.names.dns ? "api.demo.lab.example.com"
       && phase5ProviderView.names.dns ? "api-alias.example.com"
       && !(phase5ProviderView.names.dns ? "db.example.com")
-      && phase5ProviderView.service.name == "dns"
-      && phase5ProviderView.service.includeNodeNames;
+      && phase5ProviderView.service.name == "dns";
+    phase5ProviderParity = lib.all (
+      name: lib.hasInfix " ${name}" phase5Hosts
+    ) (builtins.attrNames phase5ProviderView.names.dns);
     phase5Hosts =
       lib.hasInfix "10.0.10.10 node.lab.example.com" phase5Hosts
       && lib.hasInfix "10.0.10.11 node.lab.example.com" phase5Hosts

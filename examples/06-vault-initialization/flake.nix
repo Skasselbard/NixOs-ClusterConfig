@@ -74,7 +74,6 @@
               services = {
                 # Static DNS via /etc/hosts file
                 dns = {
-                  roles.hosts = [ filters.clusterMachines ];
                   selectors = [ filters.clusterMachines ];
                   customEntries = {
                     # Additional host entries pointing to the vault leader

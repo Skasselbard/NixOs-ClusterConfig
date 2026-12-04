@@ -732,8 +732,8 @@ changes.
 7. How are unmanaged `hostname` entries represented, excluded from filtering, and
    prevented from appearing in `network.nameProviders`?
 8. What is the exact `network.nameProviders.<service>` view? Include `service`,
-   `selectors`, `roles`, filtered `names`, and whether service user settings such as
-   `includeNodeNames` are flattened into the view.
+   `selectors`, `roles`, filtered `names`, and the framework entry metadata; node names
+   are part of the aggregate rather than a provider-specific setting.
 9. How are canonical names, aliases, standalone aliases, `aliases = []`, and
    `canonical = false` aggregated, validated, and checked for collisions?
 10. How are DNS name validity, cluster suffix, empty suffix, and FQDN attribute names
@@ -751,12 +751,14 @@ changes.
 ### Answers
 
 1. **`extensions.nameTypes.<type>` schema:** the registry entry has a
-   `description`, an `options` option tree for the type-specific flat entry fields,
-   and an optional `validateName` function. Option trees merge contributions at
-   distinct paths and reject duplicate type registrations. The built-in `dns` type
-   defines `canonical` (boolean, required), `aliases` (list of strings, default
-   `[ ]`), and `aliasOf` (nullable string, default `null`), and uses the existing DNS
-   name validator for its keys.
+   `description`, a required `entry.options` option tree for the final flat entry
+   fields, optional `endpoints.options` and `node.options` source schemas, and an
+   optional `validateName` function. Option trees merge contributions at distinct
+   paths and reject duplicate type registrations. The built-in `dns` type defines
+   `canonical` (boolean), `aliases` (list of strings, default `[ ]`), and `aliasOf`
+   (nullable string, default `null`) for entries and endpoints, plus `canonical` and
+   `aliases` for node declarations, and uses the existing DNS name validator for its
+   keys.
 2. **Managed ownership:** endpoint types declare `expose.names.managed` (boolean,
    default `true`; `hostname` sets `false`). Endpoint resolution strips any
    resolver-supplied `managed` field and injects the type-level value. Name-type
@@ -871,9 +873,8 @@ changes.
 
 1. Is the DNS service a `names.provide.dns` provider, a `network.nameProviders`
    consumer, or both? State the exact filter and provider view it reads.
-2. How does the service include node FQDNs independently of endpoint names? Does it
-   retain `roles.hosts`, resolve node names through `network.names`, or add a separate
-   node-name view?
+2. How does the service include node FQDNs independently of endpoint names? Use the
+   node-name source in `network.names`; the deprecated `hosts` role is removed.
 3. What replaces `dns.customEntries`? Is it removed, retained as an explicit escape
    hatch, or expressed through `hostname` endpoints?
 4. Does the active service remain `dns`, become `hosts`, or keep `simple-dns` as the
@@ -911,11 +912,17 @@ changes.
 - The service remains `dns`; the module remains `simple-dns`.
 - The DNS service is both a `names.provide.dns` provider and a consumer of
   `network.nameProviders.dns.names.dns`.
+- Name types require a final `entry.options` schema; `endpoints.options` and
+  `node.options` are optional source schemas. All entries are normalized against
+  `entry.options`.
+- The DNS service no longer has `includeNodeNames` or the `hosts` role; it publishes all
+  managed names with addresses on the selected nodes.
 - Node names are intrinsic sources in `network.names`, not endpoint names.
 - Node names are declared under `machines.<n>.network.name.<type>` and
   `vms.<n>.network.name.<type>`.
-- Name types declare `endpoints.options` and/or `node.options`; a null tree disables that
-  source.
+- Name types declare a required `entry.options` schema and optional `endpoints.options`
+  and `node.options` source schemas. A null endpoint schema does not disable endpoint
+  names; a null node schema disables the node declaration path.
 - Node names are managed by default. `managed = false` keeps them in `network.names` but
   excludes them from provider views and warnings.
 - Node addresses come from `node.network.addresses.ip`; `loopback` and `node` visibility
@@ -924,10 +931,10 @@ changes.
   provider-specific replacement.
 
 **Status:** Phase 5 first implementation pass complete. Endpoint and node names share
-`network.names`; the name-type schema is split into `endpoints.options` and
-`node.options`; the built-in DNS service consumes the filtered provider view and writes
-managed endpoint names, managed node names, and typed static records. Focused fixtures,
-`nix flake check`, and `tests/tooling.sh` pass.
+`network.names`; name types define required `entry.options` plus optional source schemas,
+and the built-in DNS service consumes the filtered provider view and writes managed endpoint
+names, managed node names, and typed static records. Focused fixtures, `nix flake check`, and
+`tests/tooling.sh` pass.
 
 ## Phase 6 — Quarantine unfinished Vault and remove the legacy surface
 

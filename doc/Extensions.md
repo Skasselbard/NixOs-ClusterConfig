@@ -309,17 +309,29 @@ and the framework uses `"cluster"` when neither is set.
 
 ### 7. Name Types (`extensions.nameTypes`)
 
-Register a name type. Built-in `dns` defines the flat type-specific fields of endpoint names and
-the declaration fields for node names. A name type defines only its type-specific option trees
-and an optional FQDN validator; entries are flat in `network.names.<nameType>`. Endpoint
-resolution adds `managed`, `visibility`, and `addresses`; the aggregate adds `cluster`,
-`endpoints`, and `nodes`. See [Name Providers](NameProviders.md#name-types).
+Register a name type. Built-in `dns` defines the final flat entry schema and optional endpoint
+and node declaration schemas. A name type must define `entry.options`; endpoint and node
+options are optional. Entries are flat in `network.names.<nameType>`. The framework adds
+`cluster`, `managed`, `visibility`, `addresses`, `endpoints`, and `nodes`. See
+[Name Providers](NameProviders.md#name-types).
 
 ```nix
 {
   config.extensions.nameTypes.dns = {
     description = "DNS names.";
     validateName = helpers.validateDnsName;
+
+    entry.options = {
+      canonical = lib.mkOption { type = lib.types.bool; };
+      aliases = lib.mkOption {
+        type = lib.types.listOf lib.types.str;
+        default = [ ];
+      };
+      aliasOf = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+      };
+    };
 
     endpoints.options = {
       canonical = lib.mkOption { type = lib.types.bool; };
@@ -347,9 +359,9 @@ resolution adds `managed`, `visibility`, and `addresses`; the aggregate adds `cl
 }
 ```
 
-`endpoints.options` and `node.options` default to `null`. A `null` tree disables that name
-source for the type; an empty attribute set enables it without type-specific fields. At least
-one source must be declared.
+`entry.options` is required. `endpoints.options` and `node.options` default to `null`; a
+`null` endpoint schema does not disable endpoint names, while a `null` node schema disables
+the node declaration path. All entries are normalized against `entry.options`.
 
 ### 8. Transformations (`extensions.transformations`)
 

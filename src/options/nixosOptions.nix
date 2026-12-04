@@ -23,30 +23,14 @@ let
 
   addressMeta = import ./addressTypes.nix { inherit lib; };
 
-  nameTypeNames = builtins.filter (
-    typeName:
-    let
-      typeDefinition = config.extensions.nameTypes.${typeName};
-    in
-    typeDefinition.endpoints.options != null || typeDefinition.node.options != null
-  ) (builtins.attrNames config.extensions.nameTypes);
-
-  # Endpoint entries and node-only name types need one flat resolved schema.
-  # Endpoint options win when both sources are supported; node-only types fall
-  # back to their node options.
-  resolvedNameOptions =
-    typeDefinition:
-    if typeDefinition.endpoints.options != null then
-      typeDefinition.endpoints.options
-    else
-      typeDefinition.node.options;
+  nameTypeNames = builtins.attrNames config.extensions.nameTypes;
 
   nameEntryOptions =
     typeName:
     let
       typeDefinition = config.extensions.nameTypes.${typeName};
     in
-    resolvedNameOptions typeDefinition
+    typeDefinition.entry.options
     // {
       cluster = mkOption {
         description = "Cluster that contributed this name.";

@@ -26,16 +26,6 @@ let
 
   typeSpecific = entry: removeAttrs entry frameworkNameFields;
 
-  # Endpoint entries and node-only name types need one flat resolved schema.
-  # Endpoint options win when both sources are supported; node-only types fall
-  # back to their node options.
-  resolvedOptions =
-    typeDefinition:
-    if typeDefinition.endpoints.options != null then
-      typeDefinition.endpoints.options
-    else
-      typeDefinition.node.options;
-
   endpointKey = endpoint: "${endpoint.service}/${endpoint.type}/${endpoint.name}";
 
   nameEntry =
@@ -53,7 +43,7 @@ let
         (lib.evalModules {
           modules = [
             {
-              options = resolvedOptions typeDefinition;
+              options = typeDefinition.entry.options;
               config = typeSpecific entry;
             }
           ];
@@ -216,7 +206,7 @@ let
       else
         let
           declaration = nameDeclarations.${typeName} or { };
-          resolvedTypeOptions = resolvedOptions typeDefinition;
+          entryOptions = typeDefinition.entry.options;
           requestedAddresses = declaration.addresses or null;
           unknownAddresses =
             if requestedAddresses == null then
@@ -255,12 +245,10 @@ let
           );
           canonical = declaration.canonical or true;
           aliases = declaration.aliases or [ ];
-          typeFields = builtins.intersectAttrs resolvedTypeOptions (
-            removeAttrs declaration [
-              "managed"
-              "addresses"
-            ]
-          );
+          typeFields = removeAttrs declaration [
+            "managed"
+            "addresses"
+          ];
           commonEntry = typeFields // {
             managed = declaration.managed;
             inherit visibility addresses;
@@ -270,7 +258,7 @@ let
               [
                 {
                   name = node.fqdn;
-                  entry = commonEntry // lib.optionalAttrs (resolvedTypeOptions ? aliasOf) { aliasOf = null; };
+                  entry = commonEntry // lib.optionalAttrs (entryOptions ? aliasOf) { aliasOf = null; };
                 }
               ]
             else
@@ -279,9 +267,9 @@ let
             name = alias;
             entry =
               commonEntry
-              // lib.optionalAttrs (resolvedTypeOptions ? canonical) { canonical = false; }
-              // lib.optionalAttrs (resolvedTypeOptions ? aliases) { aliases = [ ]; }
-              // lib.optionalAttrs (resolvedTypeOptions ? aliasOf) {
+              // lib.optionalAttrs (entryOptions ? canonical) { canonical = false; }
+              // lib.optionalAttrs (entryOptions ? aliases) { aliases = [ ]; }
+              // lib.optionalAttrs (entryOptions ? aliasOf) {
                 aliasOf = if canonical then node.fqdn else null;
               };
           }) aliases;
@@ -333,8 +321,6 @@ let
               nameTypeName:
               if !(builtins.hasAttr nameTypeName nameTypes) then
                 throw "clusterConfig: endpoint ${serviceName}.${typeName}.${endpointName} returned unregistered name type '${nameTypeName}'"
-              else if nameTypes.${nameTypeName}.endpoints.options == null then
-                throw "clusterConfig: endpoint ${serviceName}.${typeName}.${endpointName} returned name type '${nameTypeName}', which does not support endpoint names"
               else
                 lib.mapAttrsToList (name: entry: {
                   inherit

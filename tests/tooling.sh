@@ -54,7 +54,7 @@ grep -q '├── packages' <<<"$show" || fail "show has no package section"
 grep -q '└── nixosConfigurations' <<<"$show" || fail "show has no nixosConfigurations section"
 grep -q 'cluster: example' <<<"$show" || fail "nixosConfiguration cluster annotation is missing"
 grep -q 'targetHost: 192.168.122.200' <<<"$show" || fail "machine targetHost detail is missing"
-grep -q 'roles: hosts' <<<"$show" || fail "service role detail is missing"
+grep -q 'dns' <<<"$show" || fail "service detail is missing"
 
 show07="$("$tool" --no-color --flake "$root/examples/07-kubernetes" show 2>/dev/null)"
 grep -q 'kubernetes' <<<"$show07" || fail "show07 has no kubernetes service"

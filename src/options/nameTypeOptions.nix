@@ -1,7 +1,8 @@
-# Name-type registry. A name type owns the type-specific fields for endpoint
-# names and, when supported, the user-facing options for node names. The
-# framework owns `managed`, `visibility`, `addresses`, `endpoints`, `nodes`,
-# and `cluster` on resolved entries.
+# Name-type registry. A name type owns:
+# - the required final flat schema (`entry.options`);
+# - optional endpoint and node declaration schemas;
+# - an optional FQDN validator.
+# Framework-owned entry metadata is added by endpoint and name aggregation.
 { lib, optionTreeValueWorkaround }:
 
 let
@@ -14,17 +15,25 @@ let
   str = lib.types.str;
   submodule = lib.types.submodule;
 
-  # A null options tree means the name type does not support that source.
-  # An empty attribute set means it supports the source but has no
-  # type-specific fields.
-  scopeOptions = mkOption {
-    description = "Type-specific option declarations for this name source, or null when unsupported.";
+  # A null options tree means the source is not declared. An empty attribute
+  # set means it is declared without type-specific fields.
+  sourceOptions = mkOption {
+    description = "Type-specific option declarations for this name source, or null when absent.";
     type = nullOr (attrsOf optionTreeValueWorkaround);
     default = null;
   };
 
-  scopeType = submodule {
-    options.options = scopeOptions;
+  sourceType = submodule {
+    options.options = sourceOptions;
+  };
+
+  entryOptions = mkOption {
+    description = "Required final flat schema for entries of this name type.";
+    type = attrsOf optionTreeValueWorkaround;
+  };
+
+  entryType = submodule {
+    options.options = entryOptions;
   };
 
   nameTypeSubmodule = submodule {
@@ -35,15 +44,20 @@ let
         default = "";
       };
 
+      entry = mkOption {
+        description = "Required final flat schema for network.names entries.";
+        type = entryType;
+      };
+
       endpoints = mkOption {
-        description = "Endpoint-name support and the type-specific resolved entry schema.";
-        type = scopeType;
+        description = "Optional endpoint-name declaration schema.";
+        type = sourceType;
         default = { };
       };
 
       node = mkOption {
-        description = "Node-name support and the user-facing declaration schema.";
-        type = scopeType;
+        description = "Optional node-name declaration schema.";
+        type = sourceType;
         default = { };
       };
 

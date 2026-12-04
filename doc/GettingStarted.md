@@ -73,7 +73,6 @@ Create a `flake.nix` that imports ClusterConfig and your machine configurations:
 
             # Optional: cluster services
             services.dns = {
-              roles.hosts = [ filters.clusterMachines ];
               selectors = [ filters.clusterMachines ];
             };
 

@@ -20,7 +20,6 @@ for nodes in 1 4 8; do
         modules = [ f.clusterConfigModules.simple-dns f.clusterConfigModules.nameTypes.default ];
         domain = { suffix = \"example.com\"; clusters.lab = {
           inherit machines;
-          services.dns = { selectors = [ f.lib.filters.clusterMachines ]; roles.hosts = [ f.lib.filters.clusterMachines ]; };
         }; };
       };
     in map (name: c.nixosConfigurations.\"lab-\${name}\".config.networking.extraHosts) names

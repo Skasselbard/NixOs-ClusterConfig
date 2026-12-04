@@ -917,10 +917,6 @@ clusterConfig = clusterConfigFlake.lib.buildCluster {
 
       # ── Cluster service targeting VMs ──
       services.dns = {
-        roles.hosts = [
-          filters.clusterMachines
-          filters.clusterVms     # VMs contribute their IPs to DNS!
-        ];
         selectors = [
           filters.clusterMachines
           filters.clusterVms     # VMs get /etc/hosts entries too!

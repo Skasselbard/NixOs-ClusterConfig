@@ -152,8 +152,12 @@ let
     nameTypeName:
     let
       nameType = nameTypes.${nameTypeName};
+      entryOptions = nameType.entry.options;
       endpointOptions = nameType.endpoints.options;
       nodeOptions = nameType.node.options;
+      entryConflicts = builtins.filter (name: builtins.elem name reservedNameEntryNames) (
+        builtins.attrNames entryOptions
+      );
       endpointConflicts =
         if endpointOptions == null then
           [ ]
@@ -168,14 +172,11 @@ let
           builtins.filter (name: builtins.elem name reservedNodeNameOptionNames) (
             builtins.attrNames nodeOptions
           );
-      unknownNodeOptions =
-        if endpointOptions == null || nodeOptions == null then
-          [ ]
-        else
-          builtins.filter (name: !(builtins.hasAttr name endpointOptions)) (builtins.attrNames nodeOptions);
     in
-    if endpointOptions == null && nodeOptions == null then
-      throw "clusterConfig: name type '${nameTypeName}' must declare endpoints.options, node.options, or both"
+    if entryConflicts != [ ] then
+      throw "clusterConfig: name type '${nameTypeName}' entry options must not declare framework fields: ${
+        lib.concatStringsSep ", " entryConflicts
+      }"
     else if endpointConflicts != [ ] then
       throw "clusterConfig: name type '${nameTypeName}' endpoint options must not declare framework fields: ${
         lib.concatStringsSep ", " endpointConflicts
@@ -183,10 +184,6 @@ let
     else if nodeConflicts != [ ] then
       throw "clusterConfig: name type '${nameTypeName}' node options must not declare framework fields: ${
         lib.concatStringsSep ", " nodeConflicts
-      }"
-    else if unknownNodeOptions != [ ] then
-      throw "clusterConfig: name type '${nameTypeName}' node options are not part of its endpoint entry schema: ${
-        lib.concatStringsSep ", " unknownNodeOptions
       }"
     else if nameType.validateName != null && !(builtins.isFunction nameType.validateName) then
       throw "clusterConfig: name type '${nameTypeName}' validateName must be a function"

@@ -27,8 +27,6 @@ clusterConfig = clusterConfigFlake.lib.buildCluster {
       services.dns = {
         # Apply the service to all machines in the cluster
         selectors = [ filters.clusterMachines ];
-        # The "hosts" role determines which machines are added to /etc/hosts
-        roles.hosts = [ filters.clusterMachines ];
       };
 
       machines = { ... };
@@ -37,11 +35,10 @@ clusterConfig = clusterConfigFlake.lib.buildCluster {
 };
 ```
 
-The `simple-dns` module registers a service type called `dns` with a `hosts` role. It is a
-name provider: it consumes `network.nameProviders.dns.names.dns` and writes managed endpoint
-names, managed node names, and optional `services.dns.records` entries to `/etc/hosts`.
-When you configure it in your cluster, you only need to set the `selectors` and `roles` — the
-service implementation handles the rest.
+The `simple-dns` module registers a service type called `dns`. It is a name provider: it
+consumes `network.nameProviders.dns.names.dns` and writes managed endpoint names, managed node
+names, and optional `services.dns.records` entries to `/etc/hosts`. When you configure it in
+your cluster, you only need to set `selectors` — the service implementation handles the rest.
 
 ## Service Configuration Attributes
 
@@ -274,7 +271,7 @@ When the service needs information that varies per machine (like network interfa
 
 | Service | Module | Roles | Description |
 | --- | --- | --- | --- |
-| `dns` | `simple-dns` | `hosts` | Publishes managed endpoint and node names through `/etc/hosts`; optional static records |
+| `dns` | `simple-dns` | — | Publishes managed endpoint and node names through `/etc/hosts`; optional static records |
 | `secrets` | `secret-service` | — | Deploys encrypted secrets to machines, decrypted at runtime by a systemd service |
 | `kubernetes` | `kubernetes` | (various) | Kubernetes control plane as systemd units (experimental) |
 | `vault` | `vault` | (various) | HashiCorp Vault cluster setup and initialization (experimental) |

@@ -1,7 +1,6 @@
-# Built-in DNS name type. `endpoints.options` defines the type-specific fields
-# of endpoint and aggregate entries. `node.options` defines the user-facing
-# node-name declaration; the framework supplies `aliasOf` and framework
-# metadata during aggregation.
+# Built-in DNS name type. `entry.options` is the required final flat schema.
+# `endpoints.options` and `node.options` are optional source schemas; the
+# framework supplies framework metadata and alias entries during aggregation.
 { config, lib, ... }:
 
 let
@@ -21,6 +20,25 @@ in
     description = "DNS names.";
 
     validateName = helpers.validateDnsName;
+
+    entry.options = {
+      canonical = mkOption {
+        description = "Whether this entry is a canonical name.";
+        type = bool;
+      };
+
+      aliases = mkOption {
+        description = "Canonical-name aliases, used as navigation only.";
+        type = listOf str;
+        default = [ ];
+      };
+
+      aliasOf = mkOption {
+        description = "Canonical FQDN this entry aliases, or null.";
+        type = nullOr str;
+        default = null;
+      };
+    };
 
     endpoints.options = {
       canonical = mkOption {

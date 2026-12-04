@@ -792,6 +792,12 @@ config.extensions.nameTypes.dns = {
   description = "DNS names.";
   validateName = helpers.validateDnsName;
 
+  entry.options = {
+    canonical = mkOption { type = bool; };
+    aliases = mkOption { type = listOf str; default = [ ]; };
+    aliasOf = mkOption { type = nullOr str; default = null; };
+  };
+
   endpoints.options = {
     canonical = mkOption { type = bool; };
     aliases = mkOption { type = listOf str; default = [ ]; };
@@ -805,10 +811,14 @@ config.extensions.nameTypes.dns = {
 };
 ```
 
-The name type’s `endpoints.options` and `node.options` define only the **type-specific** fields
-of a name entry. Resolved entries are **flat**: the fields are inserted directly into
-`network.names.<nameType>.<fqdn>`, not nested under an `options` attribute. `validateName` is
-optional and validates the FQDN key.
+The name type’s `entry.options` define the required final flat schema. `endpoints.options` and
+`node.options` are optional source declaration schemas. Resolved entries are **flat**: the
+fields are inserted directly into `network.names.<nameType>.<fqdn>`, not nested under an
+`options` attribute. `validateName` is optional and validates the FQDN key.
+
+Every source entry is normalized against `entry.options`; a wrong shape fails during
+evaluation. A `null` endpoint schema does not disable endpoint names. A `null` node schema
+disables the node declaration path.
 
 The full name schema has three layers:
 
@@ -835,8 +845,8 @@ The full name schema has three layers:
   fields.
 - Unmanaged entries remain in `network.names` but are excluded before name-provider filtering.
 
-`network.names.<nameType>` exists when a name type declares `endpoints.options`,
-`node.options`, or both. `network.name.<nameType>` exists only for node-name support.
+`network.names.<nameType>` exists for every registered name type. `network.name.<nameType>`
+exists only for node-name support.
 `names.provide.<nameType>` is generated only for registered name types. Unknown name types
 fail during evaluation.
 
