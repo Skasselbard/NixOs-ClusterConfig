@@ -557,10 +557,31 @@ Payload schemas are closed: a provider must only emit fields defined by the addr
 `input` is the provider input for concrete providers, the target name for `reference`, the
 source node for `nodeAddress`, and `null` for `known`. The object has no `interface` field.
 
-**Framework namespace collisions:** `addresses`, `endpoints`, `names`, and `nameProviders` are
-framework-owned paths under `network`. A provider with one of those names would collide with a
-framework namespace and is rejected. This is a path collision, not a reserved built-in provider
-name.
+**Framework namespace collisions:** `addresses`, `endpoints`, `names`, `nameProviders`, `routes`,
+and `networks` are framework-owned paths under `network`. A provider with one of those names would
+collide with a framework namespace and is rejected. This is a path collision, not a reserved
+built-in provider name.
+
+### Routes are not a provider concern
+
+[Routes](Routes.md) are framework-owned ([D39](Decisions.md#d39-routes-are-framework-owned-not-an-address-provider))
+and add **no** field to the provider contract
+([D45](Decisions.md#d45-routes-add-no-field-to-the-address-provider-contract)). A provider does
+not declare whether its input is a device, and it does not realize routes.
+
+Realization is a framework-owned systemd oneshot that runs `ip route`
+([D46](Decisions.md#d46-routes-are-realized-by-a-systemd-oneshot)). That decision exists because
+the alternatives are unsafe or insufficient:
+
+- writing `networking.interfaces.<dev>.ipv{4,6}.routes` emits a `40-<dev>` unit that sorts before
+  a `match` provider's `.network` unit and shadows it, so the provider's addresses are never
+  applied;
+- the same option needs a kernel device name, which `match` deliberately does not have;
+- `systemd.network.networks.<input>.routes` is equally device-bound;
+- the nixpkgs option rejects `metric` on networkd.
+
+Because realization is device-independent, a provider that owns a device needs to do nothing
+special, and a route may target a device no provider declares.
 
 **Rules:**
 
@@ -578,7 +599,7 @@ name.
 
 Documentation checklist for every provider: scopes, input or inputless, options, what it
 writes, resolved output, validation, failure modes, one example, and interactions with other
-providers.
+providers. A provider never documents route realization; routes are framework-owned.
 
 ## Address providers and name providers
 
@@ -597,4 +618,5 @@ Address providers stop at evaluable addresses. Naming is a separate concern:
 - [Node Addresses](NodeAddresses.md) — the declaration and resolved shapes.
 - [Service Endpoints](ServiceEndpoints.md) — the consumer side.
 - [Name Providers](NameProviders.md) — names for endpoints and runtime-addressed nodes.
-- [Decisions](Decisions.md) — D7, D10, D13–D18, D22, D26, D30, D34, D37.
+- [Routes](Routes.md) — why routes add no field to this contract.
+- [Decisions](Decisions.md) — D7, D10, D13–D18, D22, D26, D30, D34, D37, D39, D45, D46.

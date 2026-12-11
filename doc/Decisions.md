@@ -828,3 +828,444 @@ type” statement without an implementation.
 - Address type `resolvedOptions` may not redeclare `provider`, `input`, `tags`, or `intents`.
 - Address types and endpoint types are separate registries even when a provider says its type
   backs an endpoint type.
+
+## D39: Routes are framework-owned, not an address provider
+
+**Decision:** routes are declared at `network.routes.<name>` at node and cluster scope. They are
+not an address provider, not a provider input, and not a second provider registry. A gateway is
+not a separate concept; it is the next hop of a default route (`0.0.0.0/0` or `::/0`).
+
+**Context:** the address, endpoint, and name model had no way to express forwarding. Every
+example had to fall back to hand-written NixOS configuration, and `src/deployment.nix` carried a
+`# TODO: nameservers and gateway!`. The obvious alternatives were a `network.gateway` option, a
+route address provider, or plain NixOS configuration.
+
+**Reasoning:**
+
+- A route has no name in the address namespace, no address type, no visibility, and no
+  uniqueness rule. It is a property of the node's forwarding table, not of one address.
+- A provider would duplicate the concept into all eight providers, because a route is not tied
+  to how an address was produced.
+- A provider would let `known` or `keepalived` imply forwarding. `known` records an address and
+  configures nothing; a VIP does not create a route.
+- A single `gateway` option cannot express several default routes with different metrics, routes
+  to other networks, or policy routing. Routes cover all of them with one concept.
+- Plain `networking.defaultGateway` requires `.interface` on networkd and generates a
+  `40-<iface>` unit matched by kernel name, which `match` deliberately does not know.
+
+**Consequences:**
+
+- `routes` is a framework-owned path under `network` and is rejected as a provider name.
+- A route does not create an address, a name, an endpoint, or a firewall rule.
+- An address intent does not create a route.
+- See [Routes](Routes.md).
+
+## D40: The device belongs to the next hop, so it is `via.device`
+
+**Decision:** the device is stated as `via.device`, not as a top-level `dev` sibling of `via`.
+`via` has one form per next hop, and the device is an optional field on that form.
+
+**Context:** a route needs a device only sometimes. Modelling the device as a sibling of the next
+hop allowed states that mean different things depending on which field is set, and allowed a
+device that contradicts the next hop.
+
+**Reasoning:**
+
+- The device says *how to reach this hop*, so it belongs to the hop.
+- One object cannot contradict itself.
+- "device without a next hop" becomes an honest link-scope route instead of a route whose meaning
+  depends on which sibling is set.
+- The off-link pairing (device plus `onlink`) becomes impossible to half-satisfy.
+
+**Consequences:**
+
+- `network.routes.<name>.dev` does not exist.
+- `via = { device = <name>; };` with no next hop is a link-scope route.
+- See [Routes](Routes.md#the-device-belongs-to-the-next-hop).
+
+## D41: Devices are named, never tagged and never inferred
+
+**Decision:** `via.device` accepts a plain device name only. There is no device tag selector, no
+device registry, and no inference of the device from an address or from a provider input.
+
+**Context:** two earlier drafts coupled the device to the address model. One inferred the device
+from the address provider input via a provider `device` field; the other resolved `device` from
+address tags. Both were reviewed and rejected.
+
+**Reasoning:**
+
+- The framework has no device definitions, and inventing them inside the address-provider
+  contract re-creates the address/device coupling the model is trying to avoid.
+- A next hop can arrive over a link that has no address at all, so the device cannot be derived
+  from addresses in general.
+- Inferring a device by subnet matching inside a node module recurses infinitely when the module
+  also writes `networking.interfaces`; it is not a viable mechanism.
+- The kernel already infers the device for an on-link next hop. Doing it again in Nix duplicates
+  and can disagree with the kernel.
+- Device names cannot be reliably validated: `match` has no kernel name, plain NixOS
+  configuration can own a device, and a route may target a device no provider declares. A wrong
+  name fails loudly at activation, which is the right place.
+
+**Consequences:**
+
+- No address provider gains a `device` field. See [D45](#d45-routes-add-no-field-to-the-address-provider-contract).
+- The user must know device names.
+- The device is stated only for an off-link next hop, an ambiguous prefix, or a link-scope route.
+- See [Routes](Routes.md#the-device-belongs-to-the-next-hop).
+
+## D42: `onlink` is derived, never declared
+
+**Decision:** there is no `onlink` field. The framework emits `onlink` exactly when it states a
+device whose prefixes do not contain the next hop.
+
+**Context:** the kernel requires `onlink` when a device is stated and the next hop is outside that
+device's prefixes, and rejects `onlink` without a device. Verified: `via` plus a device without
+`onlink` fails with "Nexthop has invalid gateway"; `onlink` without a device fails with "Nexthop
+device required for onlink".
+
+**Reasoning:**
+
+- Exposing it would duplicate one fact in two fields that are only ever set together.
+- `onlink` is the only nexthop attribute that takes no value (`onlink 1` and `onlink true` are
+  rejected), so it cannot travel through `options` the way `scope` or `src` can. Deriving it is
+  the only way to support off-link gateways.
+- Deriving it from prefix containment states the relationship once.
+
+**Consequences:**
+
+- No `onlink` option exists at any scope.
+- The framework reads the device's prefixes from the resolved address view or from
+  `config.networking.interfaces`; the latter is safe because the realization writes a unit, not
+  the option.
+- See [Routes](Routes.md#onlink-is-derived-never-declared).
+
+## D43: Cluster routes are inherited by the nodes that can realize them
+
+**Decision:** a cluster-scope route is inherited by every node whose `via` selector resolves. A
+node without a matching address does not get the route and does not fail. A cluster-scope route
+must have a next hop, so a literal `via` and a link-scope route are node-scope only.
+
+**Context:** a route declared once for a cluster should not have to be repeated per node, but not
+every node can reach every next hop.
+
+**Reasoning:**
+
+- "Can realize" is exactly "the `via` selector resolves on this node", which is already computed.
+- Silent skipping is the intended loose coupling.
+- A literal `via` and a device-only route cannot filter nodes, so at cluster scope they would
+  silently apply everywhere.
+
+**Consequences:**
+
+- A cluster route with a literal `via` is an error.
+- A cluster route whose selector matches no node is inert, not an error.
+- Node and cluster route names are independent.
+
+## D44: Duplicate destinations are a metric decision, never an expansion
+
+**Decision:** a `via` selector that matches several addresses is an error. Load sharing is
+expressed explicitly with `nexthops`, which realizes one multipath route. An automatic "one route
+per matched address" rule is not offered.
+
+**Context:** the natural reading of "a tag matches several gateways" is one route per gateway. It
+does not work: two routes for the same destination with the same metric are refused by the kernel.
+
+**Reasoning:**
+
+- Verified: the second `ip route add` for the same destination returns `RTNETLINK answers: File
+  exists`, so the extra routes are silently lost.
+- Making it work would require inventing metrics, which changes selection behaviour the user did
+  not ask for.
+- Multipath is the honest representation of "several equivalent next hops", and it is a single
+  route with a nexthop list. Verified to work, including for a default route.
+- Active/backup is already expressible as two routes with different metrics, and that distinction
+  should stay explicit.
+
+**Consequences:**
+
+- An ambiguous tag selector is an error listing the candidates, suggesting `device`.
+- `via` and `nexthops` are mutually exclusive.
+- `nexthops` entries accept the same `via` forms plus `metric` and `weight`.
+- See [Routes](Routes.md#load-sharing-and-several-uplinks).
+
+## D45: Routes add no field to the address-provider contract
+
+**Decision:** `AddressProviders.md` gains no route-related field. The previously drafted `device`
+and `routes` provider hooks are withdrawn.
+
+**Context:** an earlier draft added two optional provider fields so the framework could learn
+whether a provider input is a device and let a provider realize routes natively.
+
+**Reasoning:**
+
+- Once realization is device-independent, neither field is needed.
+- `routes` existed only to work around a `40-<dev>` unit colliding with a `match` provider's
+  `.network` unit. Realizing through a systemd oneshot removes the collision, so the hook loses
+  its purpose.
+- A provider hook would put a third responsibility on the address contract for no gain.
+- [D15](#d15-address-providers-are-the-only-provider-concept) is preserved trivially: routes are
+  not a provider at all.
+
+**Consequences:**
+
+- No provider documents which routes it realizes.
+- The framework owns realization for every provider and every backend.
+- See [D46](#d46-routes-are-realized-by-a-systemd-oneshot).
+
+## D46: Routes are realized by a systemd oneshot
+
+**Decision:** routes are realized by one framework-owned systemd service that runs `ip route
+replace`, ordered like `networking.localCommands`. The framework never writes
+`networking.interfaces` or `systemd.network.networks` for routes.
+
+**Context:** the natural NixOS realization is `networking.interfaces.<dev>.ipv{4,6}.routes`, with
+`systemd.network.networks.<input>.routes` for a matched device.
+
+**Reasoning:**
+
+- **`networking.interfaces` can disable a provider.** Verified: with a `match` unit `lan` and a
+  route written through `networking.interfaces.eth0`, nixpkgs emits both `40-eth0` and `lan`.
+  networkd applies the first matching file alphanumerically, so `40-eth0` wins and `lan`'s
+  addresses are never applied. A route must never be able to disable addressing.
+- `networking.interfaces` needs a kernel device name, so it cannot express a device-independent
+  route.
+- The nixpkgs option breaks `metric` on networkd (`Metric = "100"` is a string and is rejected).
+- `ip route` supports every attribute the model exposes, on both backends, including `onlink`.
+- `networking.localCommands` already realizes commands this way on both backends, so the pattern
+  is proven.
+- Writing a unit rather than the option makes it safe for the route module to *read*
+  `config.networking.interfaces` for `onlink` derivation; reading and writing the same option
+  recurses.
+
+**Consequences:**
+
+- Routes no longer reach the installation ISO automatically; the unit is copied explicitly.
+- On networkd the framework sets `ManageForeignRoutes = false`, because networkd otherwise
+  removes routes it did not configure.
+- `metric` works on networkd here, unlike the nixpkgs option.
+- See [Routes](Routes.md#realization).
+
+## D47: A cluster name is not a route destination, a cluster network is
+
+**Decision:** `destination` is a CIDR or `{ network = <name|{tags}>; }` naming a **cluster
+network**. A bare cluster name is not a destination. A cluster network is a named set of prefixes
+with tags and nothing more.
+
+**Context:** the natural shorthand for "route to the other cluster" is the cluster name. Cluster
+networks were a deferred concept, and a minimal form was needed for routes to reference prefixes
+by name.
+
+**Reasoning:**
+
+- A cluster name does not determine a prefix. One cluster can be reachable over several prefixes,
+  and the same cluster can be reached over different prefixes from different nodes, so a cluster
+  name is ambiguous exactly where precision is needed.
+- A cluster network is a named set of prefixes, which is what a destination needs.
+- Restricting the implementation to a name, a CIDR list, and tags promises nothing that
+  [Cluster Networks](ClusterNetworks.md) forbids: no overlay, no address generation, no DNS, no
+  routing protocol. Its open questions stay open.
+- Keeping the CIDR form valid means no route needs a network declaration.
+
+**Consequences:**
+
+- `clusters.<c>.network.networks.<name> = { cidrs; tags; }` exists at cluster scope.
+- A network destination expands to one route per CIDR.
+- A network without `cidrs` is an error.
+- `ClusterNetworks.md` remains deferred and is not superseded.
+
+## D48: Cross-cluster next hops are supported
+
+**Decision:** `via` accepts an optional `cluster` qualifier on `{ address }` and `{ tags }`.
+`cluster` defaults to the node's own cluster.
+
+**Context:** an earlier draft recorded a cross-cluster next hop as a limitation requiring a
+literal address, on the assumption that address resolution is per cluster.
+
+**Reasoning:**
+
+- Verified: a node in cluster `lab` can read
+  `clusters.other.machines.gw.network.addresses.ip` through `config.clusterConfig`.
+- Verified: two clusters reading each other's views does not recurse.
+- A gateway for another cluster is a normal topology, so modelling it as a literal would push a
+  maintained fact back into hand-written configuration.
+
+**Consequences:**
+
+- No literal is needed for a cross-cluster next hop.
+- Selector rules are unchanged: exactly one match, no fallback.
+- See [Routes](Routes.md#cross-cluster-next-hops).
+
+## D49: A route does not provide internet access
+
+**Decision:** a route alone does not make internet access work. NAT and DNS resolvers are out of
+scope for the routes phase, and no documentation may claim otherwise.
+
+**Context:** "can I reach the internet with this?" was an explicit review question. A default
+route, an off-link gateway, active/backup uplinks, and load sharing are all expressible, so it is
+tempting to call internet routing solved.
+
+**Reasoning:**
+
+- A default route does not let a private network out; that needs NAT.
+- A route does not provide resolvers, and `src/deployment.nix` still has an outstanding
+  `# TODO: nameservers and gateway!`.
+- Multipath routing usually needs `networking.firewall.checkReversePath` adjusted.
+- The project has already been bitten by a documentation overclaim: the examples promised
+  `ping vm1` while DNS was a no-op.
+
+**Consequences:**
+
+- `Routes.md` states the limitation in "what routes do not do".
+- The routes phase does not close the `# TODO` on nameservers.
+- NAT and resolvers need their own phase or decision.
+
+## D50: A link-scope route is local reachability, not a gateway
+
+**Decision:** `via = { device = <name>; };` with no next hop declares a link-scope route: the
+destination prefix is directly attached to that device. It is documented as local reachability,
+not as a way to reach the internet.
+
+**Context:** the form reads like "send this out that device", which suggests an uplink.
+
+**Reasoning:**
+
+- Verified: `ip route add <cidr> dev d1` stores as `dev d1 scope link`, meaning the prefix is on
+  that wire. No router is consulted.
+- It is genuinely useful for local topologies: a prefix behind a bridge, a tunnel's remote side,
+  a directly attached segment.
+- Presenting it as a gateway would make users expect it to reach a router, which it cannot.
+
+**Consequences:**
+
+- It is valid and useful, and documented for what it does.
+- It is node-scope only, because it has no next hop to select nodes by.
+- See [Routes](Routes.md#the-device-belongs-to-the-next-hop).
+
+## D51: A faulty route must not cost a node its connectivity
+
+**Decision:** route realization is per-route isolated. The unit waits for next-hop readiness,
+pre-flushes only its own routes, applies every route independently, and exits non-zero if any
+route failed. It never aborts at the first failure.
+
+**Context:** the first draft ran `ip route replace` for every route in one `set -e` script.
+Probing `ip route` showed that this is dangerous in two ways: the script aborts at the first
+failure, so every later route — including a default route — is never applied; and a pre-flush
+followed by a failure can leave the node with **no** default route at all.
+
+**Reasoning:**
+
+- Verified: under `set -e`, route A is applied, route B fails, and route C is never attempted.
+- Losing internet access because one unrelated route was mistyped is unacceptable.
+- A bounded readiness wait separates "addresses are not up yet" from "the configuration is wrong".
+  Verified: `ip route get <next-hop>` reports `Network is unreachable` before the on-link address
+  exists and succeeds after, and a bounded retry loop converges.
+- Exiting non-zero after applying everything gives both outcomes: maximum working configuration
+  and a loud failure in `systemctl --failed`.
+- A multipath route is atomic on its own. Verified: one unreachable member installs no nexthop
+  and leaves the existing route untouched.
+
+**Consequences:**
+
+- A next hop that never becomes reachable is reported as unreachable, not as a config error.
+- The unit's exit status reflects "some route failed", not "the unit is broken".
+- Tests must cover: one bad route does not prevent the default route or later routes.
+- See [Routes](Routes.md#a-faulty-route-must-not-take-the-default-route-with-it).
+
+## D52: The framework owns exactly its own routes, marked by a private `proto`
+
+**Decision:** framework-realized routes carry a dedicated `proto` value as an ownership marker.
+The pre-flush deletes only routes with that marker, scoped by `(proto, table)`. The marker is
+internal and not user-configurable.
+
+**Context:** a declaration changes and old routes must disappear, but a route must not delete
+routes it does not own.
+
+**Reasoning:**
+
+- Verified: `ip route replace` does **not** remove a route whose declaration was renamed, because
+  it matches on destination and metric, not on the declaration name. Without a pre-flush, removed
+  or renamed declarations leave stale routes forever.
+- Verified: a route with a different `proto` survives a `flush proto <ours>`, so an operator's,
+  `keepalived`'s, a routing daemon's, or another tool's routes are safe.
+- Verified: `proto` can be combined with `table`, and a flush scoped to both leaves unrelated
+  tables alone.
+- Verified: an unscoped `ip route show proto` filter is unreliable, so every query and flush must
+  be scoped to `(proto, table)`.
+- Verified: `ip route del` on an absent route exits non-zero, so teardown must ignore it to stay
+  idempotent.
+
+**Consequences:**
+
+- Routes are created, updated, replaced, and deleted precisely.
+- A renamed declaration is cleaned up on the next activation.
+- The marker never appears in user-facing configuration.
+- See [Routes](Routes.md#ownership-the-framework-manages-exactly-its-own-routes).
+
+## D53: `nexthops` entries are `via` forms directly
+
+**Decision:** entries in `nexthops` are the same forms `via` accepts, not objects with a nested
+`via` key. Each entry additionally accepts `weight` and `metric`.
+
+**Context:** the first draft wrote `nexthops = [ { via = "…"; } … ]`, which nests the same concept
+twice.
+
+**Reasoning:**
+
+- `nexthops` is a list *of next hops*, so each element already is a next hop. Repeating `via`
+  inside adds a level that carries no meaning.
+- The forms stay identical to `via`, so there is one vocabulary to learn.
+- It removes a special case from validation and resolution.
+
+**Consequences:**
+
+- `nexthops = [ "192.168.122.1" { address = "gw2"; } ]`.
+- Each entry follows the same rules as `via`, including the optional `device`.
+- See [Routes](Routes.md#load-sharing-and-several-uplinks).
+
+## D54: A cluster route may not state a device
+
+**Decision:** a cluster-scope route must not use `via.device`. A route that needs a device is
+declared at node scope.
+
+**Context:** a kernel device name is a node-local fact, and cluster routes are inherited by many
+nodes.
+
+**Reasoning:**
+
+- The same address may live on `eth0` on one node and `ens3` on another, so a cluster-wide device
+  name is a promise the model cannot keep.
+- Node-scope declaration is already the escape hatch for node-local facts, and the rule is the
+  same one that makes a literal `via` and a link-scope route node-scope only.
+- Failing at evaluation is better than failing at activation on one node out of many.
+
+**Consequences:**
+
+- `via.device` at cluster scope is a validation error.
+- This completes the list of node-scope-only forms: literal `via`, link-scope route, `via.device`.
+- See [Routes](Routes.md#cluster-routes).
+
+## D55: `table` ships with `rules` in a later policy-routing phase
+
+**Decision:** `table` is not part of the routes phase. It is deferred to a policy-routing phase
+that also adds `ip rule` support.
+
+**Context:** `table` was drafted as a simple field. Probing showed it is not a simple field.
+
+**Reasoning:**
+
+- Verified: a route in a non-main table is **invisible** to ordinary lookups. Adding
+  `10.60.0.0/16 table 100` and then looking up a destination inside it returns `Network is
+  unreachable` until an `ip rule … lookup 100` exists.
+- Shipping `table` alone would let users write configuration that looks valid and silently does
+  nothing, which is worse than not offering it.
+- Policy routing needs three things together: routes in a table, rules selecting it, and
+  `ManageForeignRoutingPolicyRules = false` on systemd-networkd, which otherwise removes foreign
+  rules just as `ManageForeignRoutes` removes foreign routes.
+- Deferring keeps this phase's failure and ownership model simple, because the pre-flush stays
+  scoped to the main table.
+
+**Consequences:**
+
+- `table` is rejected in this phase and documented as deferred.
+- A later phase must add `rules` and disable `ManageForeignRoutingPolicyRules`.
+- See [Routes](Routes.md#table-and-policy-routing-are-deferred).

@@ -2,12 +2,12 @@
 
 > **Status:** active migration sequencing document. This file records sequencing and
 > temporary implementation decisions; it does not override the permanent design docs.
-> After Phase 9 it is moved to `archive/provenance/NetworkModelMigrationPlan.md` and
+> After Phase 10 it is moved to `archive/provenance/NetworkModelMigrationPlan.md` and
 > marked non-authoritative for provenance.
 >
 > **Scope:** migrate ClusterConfig from the legacy address model to the address,
 > endpoint, and name model described in `AddressProviders.md`, `NodeAddresses.md`,
-> `ServiceEndpoints.md`, `NameProviders.md`, and the relevant decisions in
+> `ServiceEndpoints.md`, `NameProviders.md`, `Routes.md`, and the relevant decisions in
 > `Decisions.md`. `ClusterNetworks.md` remains deferred and is not an implementation
 > phase.
 
@@ -86,6 +86,27 @@ These decisions are already accepted:
 - `resolveAddress` returns the target provider's `resolve` result for the selected
   address.
 - `ClusterNetworks.md` remains deferred.
+- Routes are framework-owned (`network.routes`), not an address provider. A gateway is the
+  next hop of a default route, so there is no separate gateway concept.
+- A route's `via` is exactly one of a literal IP, `{ address = <name>; }`, or
+  `{ tags = [ ... ]; }`, each optionally constrained by `device`. Selector forms must match
+  exactly one address.
+- The device belongs to the next hop, so it is `via.device`; there is no top-level `dev`.
+- The kernel infers the device. The framework states one only for an off-link next hop, an
+  ambiguous prefix, or a link-scope route. Devices are named, never tagged and never inferred.
+- `onlink` is derived from `via.device` plus prefix containment and is not a declared field.
+- `nexthops` expresses load sharing as one multipath route, and its entries are `via` forms
+  directly; an ambiguous tag selector is an error rather than an expansion.
+- Route realization is per-route isolated: a readiness gate, a scoped pre-flush, independent
+  application, and a non-zero exit when anything failed.
+- Framework routes carry a private `proto` marker so the framework owns exactly its own routes.
+- A cluster route may not state a device; `table` is deferred with `rules` to a policy-routing
+  phase.
+- Cluster-scope routes are inherited by every node whose `via` resolves and must have a next
+  hop.
+- A route does not provide internet access; NAT and DNS resolvers are out of scope.
+- A cluster name is not a route destination. A cluster network is a named prefix set with tags
+  and may be a destination as `{ network = <name|{tags}>; }`; the CIDR form stays valid.
 - Existing `serviceAddresses` behaviour remains in place until Phase 6, when unfinished
   Vault is quarantined and the active legacy surface is removed.
 
@@ -107,6 +128,18 @@ do not alter existing behaviour outside the new feature:
 - add name aggregation and provider filtering after endpoint resolution in Phase 4;
 - remove `serviceAddresses` and `clusterlib.ip.*` in Phase 6 after unfinished Vault is
   quarantined;
+- add the framework-owned `network.routes` declaration path at node and cluster scope in
+  Phase 7, including `via` resolution, `nexthops` resolution, `via.device` handling, derived
+  `onlink`, and validation;
+- add the framework-owned `clusters.<c>.network.networks` declaration path in Phase 7 as a
+  named prefix set with tags, and the `{ network = ...; }` destination form;
+- add the framework-owned route realization unit in Phase 7, with per-route failure isolation
+  and a private `proto` ownership marker, and set
+  `systemd.network.config.networkConfig.ManageForeignRoutes = false` on nodes that realize
+  routes under systemd-networkd;
+- add `routes` and `networks` to `reservedProviderNames` in `src/validation.nix` in Phase 7;
+- **not** add any route-related field to the address-provider contract;
+- add the built-in `node-exporter` cluster service in Phase 8;
 
 Anything not listed here, or any change to existing framework behaviour caused by
 these additions, must be reported and approved first. In particular, changing
@@ -967,10 +1000,10 @@ Every deprecated symbol must be removed, replaced, or explicitly assigned to a l
 | `serviceAddresses` | Vault, legacy options | endpoints | Phase 6 |
 | `clusterlib.ip.*` | Vault examples, old options examples | address providers/endpoints | Phase 6 |
 | `customEntries` | Vault examples | `services.dns.records` | Phase 6 |
-| `node.ips` | Kubernetes; no longer DNS | `network.addresses` | Phase 8 |
-| `get.ips` | `node.ips` | new node address view or removed | Phase 8 |
-| `get.interface.*` | `get.ips` | removed with `get.ips` | Phase 8 |
-| `virtualIps` | Kubernetes | keepalived address provider | Phase 8 |
+| `node.ips` | Kubernetes; no longer DNS | `network.addresses` | Phase 9 |
+| `get.ips` | `node.ips` | new node address view or removed | Phase 9 |
+| `get.interface.*` | `get.ips` | removed with `get.ips` | Phase 9 |
+| `virtualIps` | Kubernetes | keepalived address provider | Phase 9 |
 
 Add an allowlisted search that excludes `archive/`, generated results, and historical
 decision text:
@@ -1002,7 +1035,7 @@ rg -n --glob '!archive/**' --glob '!**/result/**' \
 - No active source or example exposes or consumes `clusterlib.ip.*`.
 - Vault code and examples are clearly archived as unfinished, not presented as
   completed.
-- Kubernetes retains its own `virtualIps` surface until Phase 8.
+- Kubernetes retains its own `virtualIps` surface until Phase 9.
 - Searches pass when `archive/` and historical `Decisions.md` text are excluded.
 - `nix flake check` passes for the active tree.
 
@@ -1013,7 +1046,260 @@ Kubernetes `virtualIps` remains intentionally independent. The legacy search, `n
 check`, and `tests/tooling.sh` pass.
 
 
-## Phase 7 — Example curriculum review and implementation
+## Phase 7 — Routes and gateways
+
+**Goal:** give the network model a first-class route concept, specified and documented before
+implementation, so the examples can teach forwarding without inventing NixOS-level wiring.
+
+The framework has no route or gateway concept at all. No address provider writes a route,
+`network.routes` does not exist, and `src/deployment.nix` copies interfaces but not routes. The
+example curriculum cannot teach a realistic network without one, so this phase comes before the
+examples.
+
+### Questions and answers
+
+1. **Is `network.routes` the right framework path, or `network.route`?**
+   `network.routes`. It is a framework-owned collection next to `addresses`, `endpoints`,
+   `names`, and `nameProviders`, and it is added to `reservedProviderNames` in
+   `src/validation.nix` so a provider cannot collide with it. `networks` is added to the same
+   list.
+
+2. **Does a provider `device`/`routes` hook belong on the address-provider contract?**
+   No. Both drafted fields are withdrawn ([D45](Decisions.md#d45-routes-add-no-field-to-the-address-provider-contract)).
+   Once realization is device-independent neither is needed, and a hook would put a third
+   responsibility on the address contract for no gain.
+
+3. **Should `metric` be rejected on networkd?**
+   No longer applicable. `metric` is passed to `ip route`, so the nixpkgs
+   `networking.interfaces` string-typing defect never arises and `metric` works on both backends.
+
+4. **Should cluster routes be opt-in per node, or inherited?**
+   Inherited by every node whose `via` selector resolves
+   ([D43](Decisions.md#d43-cluster-routes-are-inherited-by-the-nodes-that-can-realize-them)). A
+   cluster route must have a next hop, so a literal `via` and a link-scope route are node-scope
+   only.
+
+5. **Does `type` need more than the four values `networking.interfaces` accepts?**
+   No. The four `ip route` values are passed through; the framework does not restrict them to a
+   nixpkgs option type.
+
+6. **How is the device inferred — is it really needed for every route?**
+   The framework does not infer devices; the kernel does. A device is stated only for an off-link
+   next hop, an ambiguous prefix, or a link-scope route
+   ([D41](Decisions.md#d41-devices-are-named-never-tagged-and-never-inferred)). Verified: an
+   on-link `via` needs no device, an off-link `via` is rejected without one, and a device that
+   does not carry the next hop is rejected too.
+
+7. **Is a provider `device` field needed?**
+   No. `AddressProviders.md` gains no route-related field.
+
+8. **How is a device selected for a cluster route?**
+   Per node, by the same rule: omit `via.device` when the next hop is on-link, or state it.
+
+9. **Where does the device live in the declaration?**
+   Under the next hop, as `via.device`, not as a top-level `dev`
+   ([D40](Decisions.md#d40-the-device-belongs-to-the-next-hop-so-it-is-viadevice)).
+
+10. **How do off-link gateways work, given the kernel rejects them?**
+    `via.device` plus `onlink`, and `onlink` is **derived** rather than declared
+    ([D42](Decisions.md#d42-onlink-is-derived-never-declared)). Verified: device without `onlink`
+    fails, `onlink` without a device fails, and `onlink` takes no value so it cannot travel
+    through `options`.
+
+11. **Should a minimal cluster network be introduced?**
+    Yes, as a name, a CIDR list, and tags only
+    ([D47](Decisions.md#d47-a-cluster-name-is-not-a-route-destination-a-cluster-network-is)). It
+    promises nothing `ClusterNetworks.md` forbids, so that document stays deferred.
+
+12. **Should devices be tagged?**
+    No. There is no device registry and none is added to the provider contract.
+
+13. **Should device names be validated?**
+    No. `match` has no kernel name, plain NixOS configuration can own a device, and a route may
+    target a device no provider declares. A wrong name fails loudly at activation.
+
+14. **What happens when a tag `via` matches several addresses?**
+    It is an error listing the candidates. Load sharing is expressed explicitly with `nexthops`,
+    which realizes one multipath route
+    ([D44](Decisions.md#d44-duplicate-destinations-are-a-metric-decision-never-an-expansion)).
+    Verified: duplicate destination plus same metric is refused by the kernel.
+
+15. **Can a next hop be in another cluster?**
+    Yes. `via` accepts an optional `cluster` qualifier
+    ([D48](Decisions.md#d48-cross-cluster-next-hops-are-supported)). Verified: a node can read
+    another cluster's resolved addresses, and mutual reads across two clusters do not recurse.
+
+16. **Does this make internet access work?**
+    No, and the phase must not claim it does
+    ([D49](Decisions.md#d49-a-route-does-not-provide-internet-access)). NAT and DNS resolvers stay
+    out of scope; `deployment.nix` keeps its nameserver `# TODO`.
+
+17. **Is `via = { device = ...; };` a gateway?**
+    No. It is a link-scope route: the prefix is directly attached to that device
+    ([D50](Decisions.md#d50-a-link-scope-route-is-local-reachability-not-a-gateway)). Verified:
+    it stores as `scope link`, so no router is consulted. Useful for local reachability, never for
+    reaching the internet.
+
+### Design
+
+**Terminology.** A *gateway* is the next hop of a default route. A *route* is a destination
+prefix plus a next hop and attributes. The model has routes only; a gateway is
+`destination = "0.0.0.0/0"` (or `"::/0"`). Several default routes are several routes with
+different `metric` values.
+
+**A route is destination plus next hop. The device is an optional constraint.** This is the
+kernel's own model and the model of the systems that own forwarding tables: the Linux kernel, CNI,
+Neutron, cloud route tables, VyOS, FRR, BIRD, and NixOS `networking.defaultGateway` all treat the
+device as optional. Only systemd-networkd binds routes to a device, and it does so because
+`[Route]` lives inside a `[Match]`-bound `.network` file, not because the concept requires it.
+
+**Declaration.** Framework-owned and provider-independent, at node and cluster scope:
+
+```nix
+network.routes.<name> = {
+  destination = "10.50.0.0/16";   # CIDR, or { network = <name|{tags}>; }
+  via = ...;                       # one next hop
+  # or
+  nexthops = [ ... ];              # one multipath route; entries are `via` forms
+  metric = 100;
+  type = "unicast";                # unicast | local | broadcast | multicast
+  options = { scope = "global"; };  # passed through to `ip route`
+};
+```
+
+`via` and `nexthops` are mutually exclusive. `metric` and `options` are passed straight to
+`ip route`; the framework interprets only `destination`, `via`/`nexthops`, and `onlink`. `table` is
+deferred to a policy-routing phase together with `rules`
+([D55](Decisions.md#d55-table-ships-with-rules-in-a-later-policy-routing-phase)).
+
+**`via` forms.**
+
+| Form | Meaning |
+| --- | --- |
+| `via = "<literal ip>";` | literal next hop; kernel resolves the device |
+| `via = { address = <name>; };` | named next hop; kernel resolves the device |
+| `via = { tags = [ ... ]; };` | tag next hop; kernel resolves the device |
+| `via = <one of the above> // { device = <name>; };` | the link that must carry the next hop |
+| `via = { device = <name>; };` | no next hop; a link-scope route |
+
+`{ address }` and `{ tags }` follow the endpoint `bind` selector rules: exactly one match, no
+fallback, no first-match. `{ address = "<name>"; }` is an address entry name under
+`network.addresses.ip.<name>`, not a DNS name under `network.names`. Both selector forms accept an
+optional `cluster` qualifier, defaulting to the node's own cluster.
+
+The literal form is not bad practice; it is the only way to name a next hop the model does not
+know, such as an external router.
+
+**The device.** `via.device` is a plain device name. There is no device tag selector and no device
+registry. The user must know the name; the framework does not validate it against the declared
+providers.
+
+**`onlink` is derived.** The kernel requires `onlink` exactly when a device is stated and the next
+hop is outside that device's prefixes, and rejects `onlink` without a device. The framework emits
+it when and only then. There is no `onlink` field. `onlink` is the one nexthop attribute that
+takes no value, so it cannot travel through `options`.
+
+The device's prefixes come from the resolved address view, or from `config.networking.interfaces`
+when the device is declared by plain NixOS configuration. Reading the latter is safe because the
+route module writes a unit rather than that option; a module that both read and wrote it
+recurses.
+
+**Multi-match.** An ambiguous tag selector is an error listing the candidates. Load sharing uses
+`nexthops`, which realizes one ECMP route. An automatic "one route per match" rule is rejected:
+duplicate destinations with equal metrics are refused by the kernel, and inventing metrics would
+change selection behaviour silently.
+
+**Realization.** One framework-owned systemd oneshot, `Type = oneshot`,
+`RemainAfterExit = true`, `path = [ iproute2 ]`, ordered like `networking.localCommands`, running
+`ip route replace …` and the inverse on stop ([D46](Decisions.md#d46-routes-are-realized-by-a-systemd-oneshot)).
+It writes neither `networking.interfaces` nor `systemd.network.networks`. This is required, not
+merely preferred:
+
+- a `40-<dev>` unit emitted through `networking.interfaces` sorts before a `match` provider's
+  `.network` unit and shadows it, so the provider's addresses are never applied (verified);
+- the same option needs a kernel device name, so it cannot express a device-independent route;
+- the nixpkgs option rejects `metric` on networkd.
+
+On networkd the framework sets `systemd.network.config.networkConfig.ManageForeignRoutes = false`,
+because networkd otherwise removes routes it did not configure. This is a global setting and is
+documented as a side effect.
+
+**Cluster scope.** A cluster route is inherited by every node whose `via` selector resolves. A
+node without a matching address does not get the route and does not fail. A cluster route must
+have a next hop, so a literal `via` and a link-scope route are node-scope only, because neither
+can filter nodes.
+
+**Destinations and cluster networks.** `destination` is a CIDR or `{ network = <name|{tags}>; }`.
+A cluster network is declared at `clusters.<c>.network.networks.<name> = { cidrs; tags; }` and
+expands to one route per CIDR. It is a name, a list of prefixes, and tags only: no overlay, no
+address generation, no DNS, no routing protocol. `ClusterNetworks.md` stays deferred and keeps its
+open questions. A bare cluster name is not a destination.
+
+**Validation.**
+
+- `destination` is a CIDR or a network reference; every expanded CIDR must parse.
+- `via` is exactly one form; `via` and `nexthops` are mutually exclusive.
+- A selector must match exactly one address; several matches is an error listing the candidates.
+- A cluster route must have a next hop.
+- `device` is a plain name and is not validated against providers.
+- Route names are unique per scope; node and cluster names are independent.
+- A network reference must exist and must have at least one CIDR.
+- `routes` and `networks` are added to `reservedProviderNames` in `src/validation.nix`.
+
+**ISO.** Routes are realized by a unit, so they no longer reach the installation ISO through
+`networking.interfaces`; the unit is copied explicitly in `src/deployment.nix`. The
+`# TODO: nameservers and gateway!` becomes: nameservers still missing, gateway covered by routes.
+NAT and resolvers remain out of scope.
+
+### Tasks
+
+7a — spec and documentation:
+
+- [x] Write `doc/Routes.md`.
+- [x] Record the decisions in `doc/Decisions.md`.
+- [x] Update `NodeAddresses.md`, `AddressProviders.md`, `ClusterNetworks.md`, `Readme.md`.
+- [x] Insert this phase, renumber the following phases, and extend the authorized framework
+      changes in this plan.
+- [x] Revise the spec for the device-independent model: no provider `device`/`routes` field, no
+      device inference, `via.device` instead of top-level `dev`, derived `onlink`, `nexthops`,
+      cross-cluster `via`, cluster networks, oneshot realization, `ManageForeignRoutes`.
+- [ ] Stop for directional review of the revised spec.
+
+7b — implementation, after review:
+
+- [ ] Add `network.routes` at node and cluster scope, `clusters.<c>.network.networks`, and
+      `routes`/`networks` to `reservedProviderNames`.
+- [ ] Add `via` resolution (literal, address, tags, optional `device`), `nexthops` ECMP
+      resolution, cross-cluster resolution, destination expansion, derived `onlink`, and
+      validation.
+- [ ] Add the route oneshot and the `ManageForeignRoutes = false` handling.
+- [ ] Copy the route unit into the installation ISO.
+- [ ] Add focused tests: every `via` form including `via.device`, link-scope routes, `nexthops`
+      including a default route, cross-cluster `via`, network destinations, cluster-scope
+      inheritance, derived `onlink` in both directions, `metric`, both backends, and a test
+      asserting a `match` provider's `.network` unit is neither perturbed nor shadowed.
+- [ ] Run `nix flake check --no-build` and `./tests/tooling.sh`.
+
+### Exit criteria
+
+- `doc/Routes.md` is authoritative and reviewed, including the on-link/off-link explanation.
+- `network.routes` exists at node and cluster scope; `network.networks` exists at cluster scope.
+- A default route, a named-address next hop, a tag next hop, and a cross-cluster next hop all
+  evaluate and realize.
+- A network destination expands to one route per CIDR.
+- A link-scope route realizes a `scope link` route and needs no next hop.
+- Cluster routes reach exactly the nodes whose `via` resolves.
+- `via.device` is stated only for off-link, ambiguous, or link-scope routes, and an on-link route
+  emits no `onlink`.
+- An ambiguous tag selector fails with the candidates listed; `nexthops` produces one ECMP route.
+- A route never writes `networking.interfaces` or `systemd.network.networks`, proven by a test
+  that a `match` provider's unit is unchanged and unshadowed.
+- Routes reach the installation ISO.
+- No address provider gained a route-related field, and no device registry exists.
+- The phase does not claim internet access works; NAT and resolvers remain outstanding.
+- `ClusterNetworks.md` remains deferred, keeps its open questions, and gains the named-prefix note.
+
+## Phase 8 — Example curriculum review and implementation
 
 **Goal:** review the implemented feature set against the example set, define a
 progressive learning path, update existing examples one by one, and add the missing
@@ -1036,28 +1322,134 @@ high-availability addresses, then service-specific platforms and VMs.
 5. What should the new active example 06 teach: address declarations, provider
    selection, and keepalived/HA behavior?
 6. Which examples remain blocked by later service migrations? Example 07 waits for
-   Phase 8.
+   Phase 9.
 7. What per-example evaluation and README checks are required?
 8. Which example index, links, status notes, and screenshots/diagrams need updating?
 
+### Answers
+
+1. **Answer:** Demonstrated: basic cluster/machines/users/services/selectors (01–04, 08),
+   deployment/ISO/format (01, 02), Home Manager (03), secrets (04), certificates and
+   Kubernetes (07, legacy), VMs (08). Only in tests: address types/providers, endpoints,
+   targets/binds/dependencies/visibility, names/aliases/name providers, keepalived. No
+   user-facing example: address declarations, endpoints, names, HA, routes.
+   **Decided by:** Phase 7 investigation, carried into Phase 8.
+   **Date:** 2026-12-10.
+2. **Answer:** It matches cluster growth, with one correction: example 01 must make its DNS
+   claim true, and 05/06 fill the service-networking and HA gap. The address story also
+   progresses: static NixOS module (01–04) → `inference` (adopt it) → `interface`/`known`
+   (declare it in the cluster config) → `keepalived` (HA) → `routes` (forwarding).
+   **Decided by:** Phase 7 investigation, carried into Phase 8.
+   **Date:** 2026-12-10.
+3. **Answer:** Keep 01–04 and 08 and update all of them; keep 07 but add a README and defer
+   its migration; no merges are needed; nothing else needs archiving.
+   **Decided by:** Phase 7 investigation, carried into Phase 8.
+   **Date:** 2026-12-10.
+4. **Answer:** The built-in `node-exporter` service exposes an `ip` endpoint on port 9100;
+   node names with aliases; managed names versus `services.dns.records`; what replaces
+   manual `/etc/hosts` wiring.
+   **Decided by:** Phase 7 investigation, carried into Phase 8.
+   **Date:** 2026-12-10.
+5. **Answer:** `interface`/`known` for declared addresses, `inference` for adopted ones,
+   `reference`/`nodeAddress` aliases, a `keepalived` VIP with a cluster-address endpoint and
+   `bind`, `match`/`bridge` where they fit, and `network.routes` with a literal next hop, a
+   named address, a tag selector, a `via.device` off-link gateway, a link-scope route, and a
+   named cluster-network destination.
+   **Decided by:** Phase 7 investigation, carried into Phase 8.
+   **Date:** 2026-12-10.
+6. **Answer:** Example 07 waits for Phase 9 and the certificate gate.
+   **Decided by:** Phase 7 investigation, carried into Phase 8.
+   **Date:** 2026-12-10.
+7. **Answer:** Evaluate every `nixosConfigurations` entry to `drvPath`; assert the expected
+   `networking.extraHosts`, `network.names`, `network.endpoints`, and the realized route set on
+   the route unit; assert no duplicate interface addresses; require the README to match
+   behaviour; require no legacy APIs. Routes are asserted through the route unit, not through
+   `networking.interfaces`, and an example must not claim internet access works.
+   **Decided by:** Phase 7 investigation, carried into Phase 8.
+   **Date:** 2026-12-10.
+8. **Answer:** `examples/readme.md` progression and archived-Vault note; the 04→05 link; a
+   new 07 README; the 01 DNS comment; the `Readme.md` module table gains `node-exporter`.
+   **Decided by:** Phase 7 investigation, carried into Phase 8.
+   **Date:** 2026-12-10.
+
+### Baseline
+
+Verified on the tree at the start of Phase 7:
+
+| Check | Result |
+| --- | --- |
+| `nix flake check --no-build` (root) | passes |
+| `./tests/tooling.sh` | passes |
+| `nix eval ./examples/<e>#nixosConfigurations --apply builtins.attrNames` | passes for 01, 02, 03, 04, 07, 08 |
+| `nix eval ... .config.system.build.toplevel.drvPath` | passes for 01, 02, 03, 04, 08; **fails for 07** (infinite recursion at `examples/07-kubernetes/flake.nix:277`) |
+| `nix flake check ./examples/01-simpleCluster` | **fails**: `packages.x86_64-linux.example` is a namespace, not a derivation |
+| Legacy search (`serviceAddresses`, `clusterlib.ip`, `customEntries`, `node.ips`, `get.ips`) | clean outside `archive/` and historical `Decisions.md` |
+| `network.*` declarations in `examples/` | **none** |
+
+`nix flake check` is not a per-example gate. Use the `nixosConfigurations` toplevel
+evaluation instead.
+
+### Decisions
+
+- **D1 — Example 01 keeps `simple-dns` and teaches intrinsic node names.** Add
+  `network.inference` plus `network.name.dns.aliases` so `ping vm1` becomes true. No change
+  to `tests/tooling.sh`.
+- **D2 — Multiple address providers, taught in example 06.** Examples 01–05 stay minimal
+  (01 uses `inference` because DNS needs an address). Example 06 teaches `interface`,
+  `known`, `inference`, `reference`, `nodeAddress`, `keepalived`, and `match`/`bridge` where
+  they fit the existing static-IP VM setup.
+- **D3 — Per-example `network` declarations.** Each example's `flake.nix` shows its own
+  declarations; `00-exampleConfigs` stays free of cluster-model teaching.
+- **D4 — Built-in `node-exporter` service, approved as a framework change.** A small
+  built-in service exposing an `ip` endpoint on port 9100. Verified end to end: two serving
+  nodes produce two targets, the shared canonical name resolves to both addresses, and
+  `simple-dns` publishes it.
+- **D5 — Extract the static interface config into its own module.** The "normal NixOS"
+  address config stays as it is today but moves out of `vm.nix` into a separate module (for
+  example `00-exampleConfigs/machines/staticInterface.nix`) that early examples add and
+  later examples drop. `vm.nix` keeps only hardware, boot, SSH, and disko.
+
+### Blocking findings
+
+1. **The DNS service is a no-op in every example.** `simple-dns` is configured in 01–04 and
+   08, but no example declares `network.*` addresses or node names, so `network.names` is
+   empty and `networking.extraHosts` evaluates to `""`. Example 01's README and `test.sh`
+   claim `ping vm1` works; it cannot. → D1.
+2. **`interface` duplicates addresses.** `vm.nix` already sets the address; adding
+   `network.interface.eth0` on top produces two identical entries (verified). → D5.
+3. **No built-in service registers endpoints.** `kubernetes`, `secret-service`, and `dns`
+   have no `endpoints.exposes.*`. → D4.
+4. **Short names need aliases.** Node names publish only the FQDN (`vm1.example.com`).
+   `ping vm1` requires `network.name.dns.aliases = [ "vm1" ]`. → D1.
+5. **Example 04 links to an archived example.** `examples/04-secretDeployment/readme.md`
+   points at `../05-vault-raftCluster/readme.md`, which no longer exists.
+6. **Example 07 has no README and cannot be deep-evaluated.** It gets a README stating it is
+   deferred to Phase 9 and is not re-tested; do not force its toplevel.
+7. **Per-example validation command must be defined.** `nix flake check` cannot be used per
+   example; use a `nixosConfigurations` toplevel evaluation instead.
+
 ### Feature inventory
 
-Before editing examples, record a matrix of implemented features and example coverage:
+Recorded matrix of implemented features and example coverage:
 
-- basic cluster, machine, user, service, selectors, and roles;
-- deployment, ISO creation, and format scripts;
-- Home Manager and per-user configuration;
-- secrets and certificate deployment;
-- address declarations, address types, and address providers;
-- endpoints, targets, serves, binds, dependencies, and visibility;
-- names, aliases, unmanaged `hostname` entries, and name providers;
-- DNS/hosts provisioning;
-- keepalived/VIP behavior;
-- Kubernetes;
-- VMs.
+| Feature | Examples | Tests | Gap |
+| --- | --- | --- | --- |
+| cluster, machines, users, services, selectors | 01–04, 08 | yes | roles not shown in examples |
+| deployment, ISO, format scripts | 01, 02 | yes | — |
+| Home Manager | 03 | yes | — |
+| secrets | 04 | yes | — |
+| certificates | 07 | yes | legacy |
+| address declarations/types/providers | none | yes | new example 06 |
+| endpoints/targets/binds/dependencies/visibility | none | yes | new example 05 |
+| names/aliases/unmanaged hostname/name providers | none | yes | new examples 05/06 |
+| DNS/hosts provisioning | 01–04, 08 (configured, emits nothing) | yes | broken claim |
+| routes / gateways / cluster networks | none | none | Phase 7, then example 06 |
+| keepalived/VIP | 07 (legacy `virtualIps`) | yes | new example 06 |
+| Kubernetes | 07 (legacy, no README) | yes | Phase 9 |
+| VMs | 08 | yes | — |
 
-The matrix should identify duplicate coverage, stale examples, and features that need
-a new example.
+The matrix identifies duplicate coverage, stale examples, and features that need a new
+example.
 
 ### Learning progression
 
@@ -1071,7 +1463,7 @@ Use the freed example numbers. The active path becomes:
 | `03` | Home Manager | Per-user configuration |
 | `04` | Secret deployment | User and machine secrets |
 | `05` | Service endpoints and names | Service networking with managed names |
-| `06` | Addresses, providers, and HA | Static and VIP-backed address behavior |
+| `06` | Addresses, providers, HA, and routes | Static, VIP-backed, and routed address behavior |
 | `07` | Kubernetes | Service-specific platform after the certificate gate |
 | `08` | VMs | Hosted virtual machines |
 
@@ -1085,7 +1477,7 @@ Review each active example individually:
 - archive it if it is unfinished or redundant;
 - add a README for example 07.
 
-Examples 01–04 and 08 are updated in this phase. Example 07 is updated in Phase 8
+Examples 01–04 and 08 are updated in this phase. Example 07 is updated in Phase 9
 because it depends on Kubernetes and the certificate gate.
 
 ### New active examples
@@ -1100,7 +1492,7 @@ Show:
 - name-provider consumption and DNS/hosts output;
 - what replaces manual `/etc/hosts` or `customEntries` wiring.
 
-**06 — Addresses, address providers, and HA**
+**06 — Addresses, address providers, HA, and routes**
 
 Show:
 
@@ -1108,7 +1500,16 @@ Show:
 - provider selection such as `interface`, `known`, and `keepalived`;
 - a VIP-backed endpoint;
 - how endpoint visibility and names relate to the address;
+- `network.routes` with a literal next hop, a named-address next hop, and a tag selector;
+- a `via.device` off-link gateway, and a link-scope route shown for what it is: local
+  reachability, not a gateway;
+- a named cluster-network destination as the improvement over a repeated CIDR;
 - what the user no longer has to wire manually.
+
+Teach in that order. `destination = "10.50.0.0/16"` comes before
+`destination = { network = "storage"; }`, and `via.device` appears only where it earns its
+place. If it turns out to be needed on every route, that is a finding to report, not something
+to write around.
 
 These examples should reuse the existing static-IP VM setup and not introduce a new
 infrastructure requirement.
@@ -1130,13 +1531,19 @@ Each active example must:
 ### Tasks
 
 - [ ] Complete the feature-to-example inventory.
+- [ ] Add the built-in `node-exporter` service (`src/services/node-exporter/`, a
+      `clusterConfigModules.node-exporter` entry in `flake.nix`, and a focused
+      `tests/eval.nix` fixture).
+- [ ] Extract the static interface module (D5) and update `00-exampleConfigs/default.nix`.
+- [ ] Fix the shared prerequisites: the 04→05 dead link, the example 01 DNS comment, and
+      the `Readme.md` module table.
 - [ ] Update `examples/readme.md` with the progression, archived Vault status, and
       active example links.
 - [ ] Update examples 01, 02, 03, 04, and 08 one at a time.
 - [ ] Add active example 05 for service endpoints and names.
-- [ ] Add active example 06 for addresses, providers, and HA.
+- [ ] Add active example 06 for addresses, providers, HA, and routes.
 - [ ] Add a README for example 07 and mark its Kubernetes/address migration as
-      deferred to Phase 8.
+      deferred to Phase 9.
 - [ ] Validate each active example independently.
 - [ ] Stop after the first implementation pass and report for directional review
       before testing.
@@ -1158,7 +1565,7 @@ migration.
 
 ### Entry condition
 
-Phase 7 is complete and Phase 8 has not started.
+Phase 8 is complete and Phase 9 has not started.
 
 ### Review scope
 
@@ -1171,7 +1578,7 @@ Phase 7 is complete and Phase 8 has not started.
 
 ### Required decision
 
-Record exactly one outcome in this plan before starting Phase 8:
+Record exactly one outcome in this plan before starting Phase 9:
 
 1. **Proceed as-is:** certificate generation is adequate for the Kubernetes migration.
 2. **Separate refactor:** certificate generation needs changes; pause this migration
@@ -1181,20 +1588,20 @@ Record exactly one outcome in this plan before starting Phase 8:
 ### Rule
 
 Do not refactor certificate generation as part of this migration plan. If the review
-selects option 2, Phase 8 stays blocked until the separate refactor is complete and the
+selects option 2, Phase 9 stays blocked until the separate refactor is complete and the
 plan is updated.
 
 ### Exit criteria
 
 - The review is recorded with a named decision.
 - No certificate refactor changes are included in the migration diff.
-- Phase 8 has an explicit approved starting point.
+- Phase 9 has an explicit approved starting point.
 
 
-## Phase 8 — Kubernetes/keepalived migration
+## Phase 9 — Kubernetes/keepalived migration
 
 **Goal:** migrate Kubernetes and its keepalived integration to the endpoint/address
-model and update example 07. Phase 8 must not start unless the certificate gate has an
+model and update example 07. Phase 9 must not start unless the certificate gate has an
 approved decision.
 
 ### Questions to answer before coding
@@ -1233,7 +1640,7 @@ approved decision.
   reflected.
 - Focused tests and `nix flake check` pass.
 
-## Phase 9 — Archive the migration plan
+## Phase 10 — Archive the migration plan
 
 **Goal:** preserve this migration record for provenance and remove it from the
 authoritative documentation tree. Do not delete it.
@@ -1260,7 +1667,7 @@ authoritative documentation tree. Do not delete it.
 - The unfinished Vault material is separately marked and not mixed with provenanced
   completed work.
 
-## Phase 10 — Final documentation-vs-implementation audit
+## Phase 11 — Final documentation-vs-implementation audit
 
 **Goal:** verify every active document and example against the finished
 implementation. This is the final phase.
@@ -1282,6 +1689,7 @@ implementation. This is the final phase.
 - [ ] `NodeAddresses.md`
 - [ ] `ServiceEndpoints.md`
 - [ ] `NameProviders.md`
+- [ ] `Routes.md`
 - [ ] `Extensions.md`
 - [ ] `Decisions.md`
 - [ ] `ClusterServices.md`
@@ -1315,7 +1723,7 @@ Expected results:
 
 - no matches in active `src`, `tests`, or `examples` except explicitly approved
   current APIs;
-- `virtualIps` absent after Phase 8;
+- `virtualIps` absent after Phase 9;
 - legacy terms allowed only in historical `Decisions.md` text and `archive/`;
 - no active docs reference the archived migration plan as instructions.
 

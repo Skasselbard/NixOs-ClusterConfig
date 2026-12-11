@@ -43,8 +43,9 @@ Larger deployments are still possible but massive scaling is not considered in t
 | [Service Endpoints](doc/ServiceEndpoints.md) | Type-first endpoints, endpoint type extensions, requirements and bindings, names, serving roles, and visibility |
 | [Node Addresses](doc/NodeAddresses.md) | Node and cluster addresses: declaration, stage-based resolution, families, and local names |
 | [Address Providers](doc/AddressProviders.md) | Built-in address providers and how to write one |
+| [Routes](doc/Routes.md) | Route and default-gateway declarations, next-hop selectors, cluster networks, and realization |
 | [Name Providers](doc/NameProviders.md) | Typed names, aliases, and services that provide names |
-| [Cluster Networks](doc/ClusterNetworks.md) | Deferred: overlays, VLANs, and generated addresses |
+| [Cluster Networks](doc/ClusterNetworks.md) | Deferred: overlays, VLANs, and generated addresses; routes use only the minimal named-prefix form |
 | [Virtual Machines](doc/VirtualMachines.md) | Defining and managing VMs with the microvm.nix backend |
 | [Extending ClusterConfig](doc/Extensions.md) | How to write cluster modules and extend the configuration |
 | [Command Reference](doc/CommandReference.md) | All generated `nix build` and `nix run` commands |

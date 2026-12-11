@@ -316,7 +316,8 @@ zone selection.
 
 An intent does not by itself open a firewall, create a route, publish a name, or prove that
 traffic flows. Each consumer documents how it interprets the value. See
-[D6](Decisions.md#d6-visibility-is-intent-not-reachability).
+[D6](Decisions.md#d6-visibility-is-intent-not-reachability). Routes are declared explicitly
+under `network.routes`; see [Routes](Routes.md).
 
 `tags` remain the free-form channel. Use a tag when nobody needs a fixed key, and an intent
 when a consumer reads a specific value. [Service endpoints](ServiceEndpoints.md#exposed-names)
@@ -369,4 +370,6 @@ reads the same shape whether it came from an interface, a bridge, inference, or 
 - [Address Providers](AddressProviders.md) — how each address is produced.
 - [Service Endpoints](ServiceEndpoints.md) — the consumer side.
 - [Name Providers](NameProviders.md) — names for endpoints and runtime-addressed nodes.
-- [Decisions](Decisions.md) — D6, D10, D14, D17, D22, D26, D29, D30, D31, D34, D37, D38.
+- [Routes](Routes.md) — how a node reaches a prefix it is not attached to.
+- [Decisions](Decisions.md) — D6, D10, D14, D17, D22, D26, D29, D30, D31, D34, D37, D38, D39,
+  D45, D49.
