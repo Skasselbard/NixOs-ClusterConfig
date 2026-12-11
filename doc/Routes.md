@@ -144,16 +144,95 @@ machines.node1.network.routes = {
 | `via` | one of | one next hop, in any form below |
 | `nexthops` | one of | several next hops realised as one multipath route |
 | `metric` | no | route preference; several default routes differ by metric |
-| `type` | no | `unicast` (default), `local`, `broadcast`, `multicast` |
-| `options` | no | free-form `key value` route options, for example `scope`, `src`, `mtu` |
+| `type` | no | `unicast` only in this phase; see [`type`](#type-is-restricted-to-unicast) |
+| `options` | no | a small allowlist of `key value` route options; see [`options`](#options-is-an-allowlist) |
 
 `via` and `nexthops` are mutually exclusive.
 
-`metric` and the `options` keys are passed straight to `ip route`. The framework interprets only
-`destination`, `via`/`nexthops`, and `onlink`.
+`metric` and the allowlisted `options` keys are passed to `ip route`. The framework interprets
+only `destination`, `via`/`nexthops`, and `onlink`.
 
 Route names are unique within their scope. A node route and a cluster route may share a name;
 they are independent, like address names.
+
+## `type` is restricted to unicast
+
+`type` accepts only `unicast` in this phase. The other values `ip route` offers are not harmless:
+
+- `local` makes a remote prefix resolve as a **local** address on the node, so a declaration can
+  impersonate the node's own addresses;
+- `broadcast` and `multicast` change how the prefix is treated for those traffic classes;
+- `blackhole`, `unreachable`, and `prohibit` are not offered at all.
+
+`unicast` is the default and the only value a route in this model needs. The rest are deferred
+until there is a concrete use case and a documented warning.
+
+## `options` is an allowlist
+
+`options` is **not** free-form. It accepts a fixed set of keys, each with a validated value:
+
+| Key | Value |
+| --- | --- |
+| `scope` | `global`, `link`, `host`, `nowhere`, or a number |
+| `src` | an IP address |
+| `mtu`, `advmss`, `initcwnd`, `initrwnd`, `hoplimit` | a non-negative integer |
+| `congctl` | an identifier |
+| `quickack` | `0` or `1` |
+
+Anything else is rejected by name, and the error points at the phase that will add it. In
+particular these are rejected outright:
+
+- `table` — deferred with `rules` to a policy-routing phase
+  ([D55](Decisions.md#d55-table-ships-with-rules-in-a-later-policy-routing-phase));
+- `onlink` — derived, never declared;
+- `via`, `dev`, `nexthop`, `nexthops` — the framework owns next-hop construction;
+- `proto` — the framework owns the ownership marker.
+
+The allowlist exists because `options` is otherwise a hole in every other rule. `ip route` accepts
+`table 100` and `src …` through the same mechanism, so without an allowlist the deferral of
+`table` would be a documentation promise rather than an enforced rule.
+
+## Security
+
+The realization is a shell script that runs as **root**. Two properties follow.
+
+### Values are never spliced into the script
+
+Every value that reaches the script — device names, addresses, option values, the destination —
+is rendered as a separate argument and quoted with `lib.escapeShellArgs`. Nothing is
+string-concatenated into a command line.
+
+This matters because a device name is a plain Nix string. `device = "eth0; touch /x";` is a valid
+declaration, and an unquoted `;` in a generated script executes the following command as root.
+Single-quoting each argument prevents it: quoted values do not undergo command substitution, and
+the single-quote escape cannot be used to break out.
+
+As defence in depth, values are also constrained by pattern:
+
+| Value | Pattern |
+| --- | --- |
+| `device` | `[A-Za-z0-9_.:@-]+` |
+| `options` key | `[A-Za-z][A-Za-z0-9-]*` |
+| `options` value | `[A-Za-z0-9_.:/@%+-]*` |
+
+Whitespace, quotes, `;`, `&`, `|`, `` ` ``, `$`, `<`, and `>` are rejected. The ownership `proto`
+is a numeric literal the framework controls and is never taken from configuration.
+
+### A route cannot capture the node's own connectivity
+
+Two guards protect the node from a declaration that would cut it off:
+
+- **Own-subnet guard.** A route whose destination equals or contains one of the node's own
+  connected prefixes is rejected unless explicitly marked intentional. Without this, declaring
+  `10.99.0.0/24` replaces the kernel's connected route for that subnet, and an on-link peer is
+  then reached through the declared gateway instead of directly — which can lock a node out of its
+  own management network.
+- **Duplicate guard.** Two realized routes for the same `(destination, metric)` on one node are
+  rejected, naming both declarations. `ip route replace` would otherwise let the last one win
+  silently, decided by Nix attribute order.
+
+Neither guard is a substitute for review. A route can still contradict a firewall rule or a name
+resolution path; see [what routes do not do](#what-routes-do-not-do).
 
 ## The device belongs to the next hop
 
@@ -244,6 +323,26 @@ be reached, none of that route's next hops is installed.
 Reverse-path filtering (`networking.firewall.checkReversePath`) can drop replies that return over
 a different uplink than they left by. Multipath routing therefore usually needs the firewall
 setting adjusted as well; routes do not change firewall behaviour.
+
+## table and policy routing are deferred
+
+`table` is not part of this phase. A route in a non-main table is **invisible to ordinary
+lookups** until a policy rule selects that table:
+
+```sh
+ip route replace 10.60.0.0/16 via 10.99.0.5 table 100
+ip route get 10.60.1.1                      # Network is unreachable
+ip rule add from 203.0.113.0/24 lookup 100
+ip route get 10.60.1.1 from 203.0.113.1     # ... table 100
+```
+
+Policy routing needs three things together: routes in a table, `ip rule` entries that select it,
+and `ManageForeignRoutingPolicyRules = false` on systemd-networkd, which otherwise removes
+foreign rules the same way it removes foreign routes. Shipping `table` alone would let users
+write configuration that looks valid and silently does nothing, so it lands together with `rules`
+in a later policy-routing phase ([D55](Decisions.md#d55-table-ships-with-rules-in-a-later-policy-routing-phase)).
+
+`options` rejects `table` for exactly this reason; see [`options`](#options-is-an-allowlist).
 
 ## Cluster routes
 
@@ -336,12 +435,23 @@ to be expressible.
 A single failing route must never cost a node its working connectivity. The unit is therefore
 built in four steps.
 
-1. **Wait for readiness.** All next hops must answer `ip route get` within a bounded window. This
-   separates "the addresses are not up yet" from "the configuration is wrong", which are
-   verifiable as distinct: before an on-link address exists, `ip route get <next-hop>` reports
-   `Network is unreachable`; once it exists, it succeeds. A next hop that stays unreachable is
-   reported as *unreachable*, not as a configuration error, so the message points at the right
-   cause.
+1. **Wait for on-link readiness.** All next hops must be **on-link** within a bounded window.
+   This separates "the addresses are not up yet" from "the configuration is wrong".
+
+   The test is on-link resolvability, not mere resolvability. `ip route get <next-hop>` succeeds
+   as soon as *any* default route exists, so a plain "does it resolve" check is defeated by the
+   very default route it is meant to protect:
+
+   ```
+   no default route:   ip route get 203.0.113.9 -> Network is unreachable
+   after adding a /0:  ip route get 203.0.113.9 -> ... via 10.99.0.5 dev d0   # gate now passes
+   ```
+
+   `ip route get` prints ` via <gateway>` only when the lookup traverses a gateway, so a next hop
+   is on-link exactly when the result contains **no** ` via ` and names a device. A next hop that
+   resolves only through a gateway is off-link, and therefore requires `via.device` — which the
+   model already demands. A next hop that never becomes on-link is reported as *unreachable*, not
+   as a configuration error.
 2. **Pre-flush, scoped.** Delete only framework-owned routes, scoped by `(proto, table)`.
 3. **Apply each route independently.** Failures are collected; the script never exits early. A
    bad route cannot prevent a later good one, and in particular cannot prevent the default route.
@@ -385,10 +495,15 @@ is a global networkd setting and a side effect worth knowing about.
 | Realization | Scripted | systemd-networkd |
 | --- | --- | --- |
 | the `clusterconfig-routes` oneshot | yes | yes |
-| `metric`, `options` | yes | yes |
+| `metric`, allowlisted `options` | yes | yes |
 | `onlink` | yes | yes |
 | requires `ManageForeignRoutes = false` | no | yes |
 | `table` / `ip rule` | out of scope | out of scope |
+
+IPv4 is the verified path. IPv6 requires `ip -6 route` — plain `ip route` does not select a
+family — and the off-link `via.device` plus derived `onlink` combination is **not yet verified**
+for IPv6. Until it is, IPv6 support is documented as unverified rather than assumed to mirror
+IPv4.
 
 Because the realization is `ip route` rather than a nixpkgs option, `metric` works on networkd
 here, unlike `networking.interfaces.<dev>.ipv4.routes`.
@@ -400,7 +515,15 @@ here, unlike `networking.interfaces.<dev>.ipv4.routes`.
 - A selector must match exactly one address on the node; several matches is an error listing the
   candidates.
 - A cluster route must have a next hop and must not state `via.device`.
-- A `device` is a plain name and is not validated against the declared providers.
+- A `device` is a plain name, matches `[A-Za-z0-9_.:@-]+`, and is not validated against the
+  declared providers.
+- `type` is `unicast` only.
+- `options` keys and values are allowlisted and pattern-checked; `table`, `onlink`, `via`, `dev`,
+  `nexthop`, and `proto` are rejected.
+- A route whose destination equals or contains one of the node's own connected prefixes is
+  rejected unless explicitly marked intentional.
+- Two realized routes for the same `(destination, metric)` on one node are rejected, naming both
+  declarations.
 - A problem that leaves a node unable to realize a cluster route is inert at cluster scope, not
   an error.
 - Route names are unique per scope; node and cluster names are independent.
@@ -424,7 +547,10 @@ default route alone does not make internet access work.
 - A route does not create an address, a name, a cluster network, or an endpoint.
 - A route does not open a firewall, and it does not translate addresses. **A default route alone
   does not provide internet access**; that also needs NAT and reachable resolvers.
-- A route does not prove that the next hop exists or is reachable.
+- A route does not prove that the next hop exists or is reachable. The readiness gate only checks
+  that the next hop is on-link, not that anything answers on it.
+- A route does not make a declaration safe. It can still contradict a firewall rule, a name
+  resolution path, or an operator's expectation.
 - A route does not re-resolve the device. The kernel fixes it when the route is inserted, so a
   route disappears if the on-link address that justified it is removed.
 - A device-only route does not reach a router. It declares the prefix directly attached to that
@@ -437,4 +563,4 @@ default route alone does not make internet access work.
 - [Address Providers](AddressProviders.md) — the provider contract, which routes do not extend.
 - [Service Endpoints](ServiceEndpoints.md) — the selector rules `via` follows.
 - [Cluster Networks](ClusterNetworks.md) — deferred; the named-prefix destination.
-- [Decisions](Decisions.md) — D15, D39–D55.
+- [Decisions](Decisions.md) — D15, D39–D62.

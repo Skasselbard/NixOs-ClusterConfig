@@ -102,6 +102,14 @@ These decisions are already accepted:
 - Framework routes carry a private `proto` marker so the framework owns exactly its own routes.
 - A cluster route may not state a device; `table` is deferred with `rules` to a policy-routing
   phase.
+- Route values are never spliced into the realization script; they are rendered as quoted
+  arguments and constrained by pattern.
+- The readiness gate tests on-link resolvability, not mere resolvability, because a default route
+  otherwise defeats it.
+- A route may not capture the node's own connected prefixes, and two routes for the same
+  destination and metric are rejected.
+- `options` is an allowlist and `type` is restricted to `unicast`.
+- IPv6 is unverified until the off-link path is proven.
 - Cluster-scope routes are inherited by every node whose `via` resolves and must have a next
   hop.
 - A route does not provide internet access; NAT and DNS resolvers are out of scope.
@@ -133,8 +141,8 @@ do not alter existing behaviour outside the new feature:
   `onlink`, and validation;
 - add the framework-owned `clusters.<c>.network.networks` declaration path in Phase 7 as a
   named prefix set with tags, and the `{ network = ...; }` destination form;
-- add the framework-owned route realization unit in Phase 7, with per-route failure isolation
-  and a private `proto` ownership marker, and set
+- add the framework-owned route realization unit in Phase 7, with per-route failure isolation,
+  argument-quoted rendering, and a private `proto` ownership marker, and set
   `systemd.network.config.networkConfig.ManageForeignRoutes = false` on nodes that realize
   routes under systemd-networkd;
 - add `routes` and `networks` to `reservedProviderNames` in `src/validation.nix` in Phase 7;
@@ -1162,15 +1170,18 @@ network.routes.<name> = {
   # or
   nexthops = [ ... ];              # one multipath route; entries are `via` forms
   metric = 100;
-  type = "unicast";                # unicast | local | broadcast | multicast
-  options = { scope = "global"; };  # passed through to `ip route`
+  type = "unicast";                # unicast only in this phase
+  options = { scope = "global"; };  # allowlisted keys only
 };
 ```
 
-`via` and `nexthops` are mutually exclusive. `metric` and `options` are passed straight to
-`ip route`; the framework interprets only `destination`, `via`/`nexthops`, and `onlink`. `table` is
-deferred to a policy-routing phase together with `rules`
-([D55](Decisions.md#d55-table-ships-with-rules-in-a-later-policy-routing-phase)).
+`via` and `nexthops` are mutually exclusive. `metric` and the allowlisted `options` keys are passed
+to `ip route`; the framework interprets only `destination`, `via`/`nexthops`, and `onlink`. `table`
+is deferred to a policy-routing phase together with `rules`
+([D55](Decisions.md#d55-table-ships-with-rules-in-a-later-policy-routing-phase)), and `options` is
+an allowlist so that deferral is enforced rather than promised
+([D60](Decisions.md#d60-options-is-an-allowlist-not-free-form)). `type` is `unicast` only
+([D61](Decisions.md#d61-type-is-restricted-to-unicast)).
 
 **`via` forms.**
 
@@ -1224,6 +1235,24 @@ On networkd the framework sets `systemd.network.config.networkConfig.ManageForei
 because networkd otherwise removes routes it did not configure. This is a global setting and is
 documented as a side effect.
 
+The unit is built in four steps ([D51](Decisions.md#d51-a-faulty-route-must-not-cost-a-node-its-connectivity)):
+an **on-link readiness gate** ([D57](Decisions.md#d57-the-readiness-gate-tests-on-link-resolvability-not-resolvability)),
+a **scoped pre-flush** by `(proto, table)` ([D52](Decisions.md#d52-the-framework-owns-exactly-its-own-routes-marked-by-a-private-proto)),
+**independent per-route application**, and a **non-zero exit** when anything failed.
+
+**Security.** Every value is rendered as a quoted argument with `lib.escapeShellArgs` and is
+additionally pattern-constrained; nothing is spliced into the script
+([D56](Decisions.md#d56-route-values-are-never-spliced-into-the-realization-script)). Two guards
+protect the node from a self-inflicted outage: a route may not capture one of the node's own
+connected prefixes ([D58](Decisions.md#d58-a-route-may-not-capture-the-nodes-own-connected-prefixes)),
+and two routes for the same `(destination, metric)` are rejected
+([D59](Decisions.md#d59-two-routes-for-the-same-destination-and-metric-are-rejected)).
+
+**IPv6.** The family is selected from the parsed destination (`ip route` versus `ip -6 route`).
+The off-link `via.device` plus derived `onlink` path is verified for IPv4 only and is documented
+as unverified for IPv6 until proven
+([D62](Decisions.md#d62-ipv6-is-unverified-until-the-off-link-path-is-proven)).
+
 **Cluster scope.** A cluster route is inherited by every node whose `via` selector resolves. A
 node without a matching address does not get the route and does not fail. A cluster route must
 have a next hop, so a literal `via` and a link-scope route are node-scope only, because neither
@@ -1272,12 +1301,27 @@ NAT and resolvers remain out of scope.
 - [ ] Add `via` resolution (literal, address, tags, optional `device`), `nexthops` ECMP
       resolution, cross-cluster resolution, destination expansion, derived `onlink`, and
       validation.
-- [ ] Add the route oneshot and the `ManageForeignRoutes = false` handling.
+- [ ] Add the route oneshot: on-link readiness gate, scoped pre-flush by `(proto, table)`,
+      independent per-route application, non-zero exit on failure, and
+      `ManageForeignRoutes = false` on networkd.
+- [ ] Render the unit with `lib.escapeShellArgs`; never splice strings.
+- [ ] Constrain `device`, `options` keys, and `options` values by pattern, and allowlist
+      `options` keys.
+- [ ] Reject a route that overlaps one of the node's own connected prefixes.
+- [ ] Reject two realized routes for the same `(destination, metric)`.
+- [ ] Restrict `type` to `unicast`.
+- [ ] Select the `ip`/`ip -6` family from the destination and verify the IPv6 off-link path.
 - [ ] Copy the route unit into the installation ISO.
 - [ ] Add focused tests: every `via` form including `via.device`, link-scope routes, `nexthops`
       including a default route, cross-cluster `via`, network destinations, cluster-scope
       inheritance, derived `onlink` in both directions, `metric`, both backends, and a test
       asserting a `match` provider's `.network` unit is neither perturbed nor shadowed.
+- [ ] Add failure tests: one invalid route does not prevent the default route or later routes;
+      a foreign route with another `proto` survives the pre-flush; a renamed declaration is
+      cleaned up; a not-ready next hop is reported as unreachable rather than as a config error.
+- [ ] Add security tests: an injected device name or `options` value cannot execute a command; a
+      route overlapping a connected prefix is rejected; a duplicate `(destination, metric)` is
+      rejected; a rejected `options` key names the phase that will add it.
 - [ ] Run `nix flake check --no-build` and `./tests/tooling.sh`.
 
 ### Exit criteria
@@ -1296,6 +1340,18 @@ NAT and resolvers remain out of scope.
   that a `match` provider's unit is unchanged and unshadowed.
 - Routes reach the installation ISO.
 - No address provider gained a route-related field, and no device registry exists.
+- A single faulty route cannot remove or prevent the default route; failures are reported per
+  route and the unit exits non-zero.
+- The pre-flush deletes only framework-owned routes and leaves foreign `proto` routes intact.
+- A renamed or removed route declaration is cleaned up on the next activation.
+- No value can execute a command: the unit is rendered with quoted arguments and pattern-checked
+  values, proven by a test.
+- A route that would capture a connected prefix, or duplicate a `(destination, metric)`, is
+  rejected at evaluation.
+- `options` rejects `table` and the other reserved keys, and `type` rejects everything but
+  `unicast`.
+- IPv6 is either verified end to end or documented as unverified; it is not claimed on the
+  strength of IPv4 symmetry.
 - The phase does not claim internet access works; NAT and resolvers remain outstanding.
 - `ClusterNetworks.md` remains deferred, keeps its open questions, and gains the named-prefix note.
 

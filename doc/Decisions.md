@@ -1269,3 +1269,165 @@ that also adds `ip rule` support.
 - `table` is rejected in this phase and documented as deferred.
 - A later phase must add `rules` and disable `ManageForeignRoutingPolicyRules`.
 - See [Routes](Routes.md#table-and-policy-routing-are-deferred).
+
+## D56: Route values are never spliced into the realization script
+
+**Decision:** every value that reaches the route realization script is rendered as a separate
+argument and quoted with `lib.escapeShellArgs`. Nothing is string-concatenated into a command
+line. Values are additionally constrained by pattern, and the ownership `proto` is a numeric
+literal the framework controls.
+
+**Context:** the realization is a shell script that runs as root, built from resolved values. A
+device name is a plain Nix string, so `device = "eth0; touch /x";` is a valid declaration.
+
+**Reasoning:**
+
+- Verified: an unquoted value containing `;` executes the following command. A device name or an
+  `options` value is therefore a root code-execution vector.
+- Verified: single-quoting each argument prevents it. Quoted values do not undergo command
+  substitution, and the single-quote escape cannot be used to break out.
+- Pattern constraints are defence in depth: they reject the characters that would matter even if
+  quoting were later lost in a refactor.
+- The ownership marker must not be configurable, or a user could make the framework delete
+  another tool's routes.
+
+**Consequences:**
+
+- `device` matches `[A-Za-z0-9_.:@-]+`; `options` keys match `[A-Za-z][A-Za-z0-9-]*`; `options`
+  values match `[A-Za-z0-9_.:/@%+-]*`.
+- Whitespace, quotes, `;`, `&`, `|`, `` ` ``, `$`, `<`, and `>` are rejected.
+- A test must prove that an injected device name or option value cannot execute a command.
+- See [Routes](Routes.md#security).
+
+## D57: The readiness gate tests on-link resolvability, not resolvability
+
+**Decision:** the readiness gate accepts a next hop only when `ip route get` resolves it **without**
+traversing a gateway. A next hop that resolves only through a gateway is off-link and requires
+`via.device`.
+
+**Context:** the previous draft waited until `ip route get <next-hop>` succeeded.
+
+**Reasoning:**
+
+- Verified: that check is defeated by the default route it is meant to protect. With no default
+  route, an off-link next hop reports `Network is unreachable`; as soon as any `/0` exists, the
+  same next hop resolves through it and the gate passes.
+- Verified: `ip route get` prints ` via <gateway>` only when the lookup traverses a gateway, so
+  the absence of ` via ` is a reliable on-link test.
+- The corrected rule matches the model: an off-link next hop must state a device anyway, so
+  treating it as "not ready" is consistent rather than a special case.
+
+**Consequences:**
+
+- A next hop that never becomes on-link is reported as unreachable, not as a config error.
+- The gate no longer depends on whether a default route happens to exist.
+- See [Routes](Routes.md#a-faulty-route-must-not-take-the-default-route-with-it).
+
+## D58: A route may not capture the node's own connected prefixes
+
+**Decision:** a route whose destination equals or contains one of the node's own connected
+prefixes is rejected unless explicitly marked intentional.
+
+**Context:** a declaration is just a destination and a next hop, and `ip route replace` will
+happily overwrite a kernel connected route.
+
+**Reasoning:**
+
+- Verified: declaring `10.99.0.0/24` replaces the kernel's connected route for that subnet, after
+  which an on-link peer is reached through the declared gateway instead of directly.
+- That can lock a node out of its own management network, which is a self-inflicted outage with no
+  warning.
+- The kernel will not protect the user here, so the framework must.
+
+**Consequences:**
+
+- The error names the connected prefix that would be shadowed.
+- An explicit opt-in exists for the rare intentional case.
+- See [Routes](Routes.md#a-route-cannot-capture-the-nodes-own-connectivity).
+
+## D59: Two routes for the same destination and metric are rejected
+
+**Decision:** two realized routes for the same `(destination, metric)` on one node are rejected,
+naming both declarations.
+
+**Context:** route names are unique per scope, but uniqueness is per name, not per destination.
+
+**Reasoning:**
+
+- Verified: `ip route replace` of the same destination and metric overwrites without error, so the
+  winner is decided by Nix attribute order.
+- Silent last-writer-wins is the worst possible outcome: the configuration looks correct and the
+  behaviour is arbitrary.
+- The kernel cannot detect this for the framework, because each `replace` is individually valid.
+
+**Consequences:**
+
+- The error names both declarations and the shared destination.
+- Distinct metrics remain the supported way to express preference.
+- See [Routes](Routes.md#a-route-cannot-capture-the-nodes-own-connectivity).
+
+## D60: `options` is an allowlist, not free-form
+
+**Decision:** `options` accepts a fixed set of keys with validated values. `table`, `onlink`,
+`via`, `dev`, `nexthop`, and `proto` are rejected outright.
+
+**Context:** `options` was documented as free-form `key value` passed to `ip route`.
+
+**Reasoning:**
+
+- Verified: `ip route` accepts `table 100` and `src …` through the same mechanism, so a free-form
+  `options` makes every other rule optional.
+- Without an allowlist, the deferral of `table` ([D55](#d55-table-ships-with-rules-in-a-later-policy-routing-phase))
+  would be a documentation promise rather than an enforced rule.
+- An allowlist also closes the injection surface described in
+  [D56](#d56-route-values-are-never-spliced-into-the-realization-script).
+
+**Consequences:**
+
+- Allowed keys: `scope`, `src`, `mtu`, `advmss`, `initcwnd`, `initrwnd`, `hoplimit`, `congctl`,
+  `quickack`.
+- An unknown key is rejected by name, and the error points at the phase that will add it.
+- See [Routes](Routes.md#options-is-an-allowlist).
+
+## D61: `type` is restricted to `unicast`
+
+**Decision:** `type` accepts only `unicast` in this phase.
+
+**Context:** `ip route` offers `unicast`, `local`, `broadcast`, `multicast`, and the
+blackhole/unreachable/prohibit families.
+
+**Reasoning:**
+
+- Verified: `type = "local"` makes a remote prefix resolve as a **local** address on the node, so a
+  declaration can impersonate the node's own addresses.
+- `broadcast` and `multicast` change how the prefix is treated for those traffic classes, which is
+  not what a route declaration is for.
+- `unicast` is the default and the only value this model needs.
+
+**Consequences:**
+
+- Any other value is rejected.
+- The remaining types are deferred until there is a concrete use case and a documented warning.
+- See [Routes](Routes.md#type-is-restricted-to-unicast).
+
+## D62: IPv6 is unverified until the off-link path is proven
+
+**Decision:** IPv6 support is documented as unverified. The realization selects the family from the
+parsed destination (`ip route` versus `ip -6 route`), and the off-link `via.device` plus derived
+`onlink` path must be verified for IPv6 before it is claimed.
+
+**Context:** the design was verified against IPv4 only, and symmetry was assumed.
+
+**Reasoning:**
+
+- Verified: plain `ip route` does not select a family; `ip -6 route` is required.
+- The IPv6 off-link probe failed with `Nexthop has invalid gateway or device mismatch` under a
+  device carrying a different prefix, so the derivation rule is not confirmed for IPv6.
+- Assuming symmetry and being wrong would produce a documented feature that does not work, which
+  is the failure mode this project has already been bitten by.
+
+**Consequences:**
+
+- The family is selected explicitly from the destination.
+- IPv6 is marked unverified in the backend table until a probe proves the off-link path.
+- See [Routes](Routes.md#backends).
