@@ -32,6 +32,8 @@ let
 
   networkOptions = import ./networkOptions.nix { inherit lib config; };
 
+  routeOptions = import ./routeOptions.nix { inherit lib; };
+
   nodeNameTypeNames = builtins.filter (
     typeName: config.extensions.nameTypes.${typeName}.node.options != null
   ) (builtins.attrNames config.extensions.nameTypes);
@@ -71,6 +73,9 @@ let
 
   nodeNetworkOptions =
     networkOptions.networkOptionsForScope "node"
+    // {
+      routes = routeOptions.routesOption;
+    }
     // lib.optionalAttrs (nodeNameTypeNames != [ ]) {
       name = mkOption {
         description = ''
@@ -106,7 +111,10 @@ let
           its own option tree under network.<provider>.
         '';
         type = submodule {
-          options = networkOptions.networkOptionsForScope "cluster";
+          options = networkOptions.networkOptionsForScope "cluster" // {
+            routes = routeOptions.routesOption;
+            networks = routeOptions.networksOption;
+          };
         };
         default = { };
       };

@@ -10,6 +10,7 @@ let # imports
   mkDefault = lib.mkDefault;
 
   providerModules = import ./network/providerModules.nix { inherit lib clusterlib; };
+  routeTransformation = import ./network/routeTransformation.nix { inherit lib clusterlib; };
 
   # helperFunctions
 
@@ -637,6 +638,7 @@ in
 
     moduleTransformations = [
       moduleTransformation
+      routeTransformation.transformation
       nixosModuleTransformations
     ];
 

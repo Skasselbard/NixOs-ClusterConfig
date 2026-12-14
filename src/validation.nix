@@ -30,6 +30,8 @@ let
     "name"
     "names"
     "nameProviders"
+    "routes"
+    "networks"
   ];
 
   reservedAddressOptionNames = [

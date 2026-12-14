@@ -143,7 +143,33 @@ let
 
           # copy all interfaces
           networking.interfaces = interfaces;
-          # TODO: nameservers and gateway!
+          # Routes are realized by a unit rather than through
+          # `networking.interfaces`, so the unit is copied explicitly (D46).
+          # Only the fields the unit needs are copied: the evaluated service
+          # attrset is a partially-applied option set and cannot be reused
+          # wholesale.
+          systemd.services = lib.optionalAttrs (nixosConfig.systemd.services ? clusterconfig-routes) {
+            clusterconfig-routes = {
+              inherit (nixosConfig.systemd.services.clusterconfig-routes)
+                description
+                wantedBy
+                after
+                before
+                unitConfig
+                path
+                script
+                preStop
+                ;
+              serviceConfig = {
+                inherit (nixosConfig.systemd.services.clusterconfig-routes.serviceConfig)
+                  Type
+                  RemainAfterExit
+                  ;
+              };
+            };
+          };
+          # TODO: nameservers. The gateway is covered by routes; NAT and
+          # resolvers remain out of scope (D49).
           networking.wireless = wireless;
 
           # copy a selection of users

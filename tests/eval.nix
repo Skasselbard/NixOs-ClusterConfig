@@ -2060,6 +2060,86 @@ let
     };
   };
 
+  # ── routes ──
+  # A node with two device-backed addresses so every `via` form can be
+  # exercised, plus a second cluster for cross-cluster next hops.
+  # `//` is shallow, so the whole `network` attrset is built in one place.
+  routeNode =
+    extra:
+    node
+    // {
+      network = {
+        interface.eth0.addresses.primary = {
+          tags = [ "uplink" ];
+          ipv4 = {
+            address = "192.0.2.10";
+            prefixLength = 24;
+          };
+        };
+        interface.eth1.addresses.gw = {
+          tags = [ "storage-gw" ];
+          ipv4 = {
+            address = "10.9.9.1";
+            prefixLength = 24;
+          };
+        };
+        routes = extra;
+      };
+    };
+
+  routeCluster =
+    routes:
+    buildCluster {
+      modules = [ modules.default ];
+      domain = baseDomain // {
+        clusters.lab = {
+          machines.node = routeNode routes;
+        };
+      };
+    };
+
+  routeClusterWith =
+    { routes ? { }, clusterRoutes ? { }, networks ? { } }:
+    buildCluster {
+      modules = [ modules.default ];
+      domain = baseDomain // {
+        clusters = {
+          lab = {
+            network = {
+              inherit networks;
+              routes = clusterRoutes;
+            };
+            machines.node = routeNode routes;
+          };
+          other = {
+            machines.gw = node // {
+              network.interface.eth9.addresses.primary.ipv4 = {
+                address = "10.9.9.9";
+                prefixLength = 24;
+              };
+            };
+          };
+        };
+      };
+    };
+
+  routeScript =
+    cluster: nodeName:
+    cluster.nixosConfigurations."lab-${nodeName}".config.systemd.services.clusterconfig-routes.script
+      or "";
+
+  routeCommands =
+    cluster: nodeName:
+    builtins.filter (line: lib.hasInfix "ip route replace" line || lib.hasInfix "ip -6 route replace" line) (
+      lib.splitString "\n" (routeScript cluster nodeName)
+    );
+
+  # Deep-forcing a whole NixOS configuration can overflow the evaluator stack
+  # before reaching a route error, so force the route unit instead.
+  failedRoute =
+    cluster: nodeName:
+    failed (routeScript cluster nodeName);
+
 in
 {
   tests = {
@@ -2596,5 +2676,310 @@ in
         (clusterLib.network.cidr.parse "10.0.0.0/24")
         "ipv4"
         "10.0.0.7";
+
+    # ── routes ──
+    routeLiteral =
+      routeCommands (routeCluster {
+        default = {
+          destination = "0.0.0.0/0";
+          via = "192.0.2.1";
+        };
+      }) "node"
+      == [ "  if ip route replace 0.0.0.0/0 via 192.0.2.1 proto 240; then" ];
+    routeNamed =
+      routeCommands (routeCluster {
+        lab = {
+          destination = "10.50.0.0/16";
+          via = { address = "gw"; };
+        };
+      }) "node"
+      == [ "  if ip route replace 10.50.0.0/16 via 10.9.9.1 proto 240; then" ];
+    routeTagged =
+      routeCommands (routeCluster {
+        lab = {
+          destination = "10.50.0.0/16";
+          via = { tags = [ "storage-gw" ]; };
+        };
+      }) "node"
+      == [ "  if ip route replace 10.50.0.0/16 via 10.9.9.1 proto 240; then" ];
+    routeDevice =
+      routeCommands (routeCluster {
+        lab = {
+          destination = "10.50.0.0/16";
+          via = {
+            address = "gw";
+            device = "eth1";
+          };
+        };
+      }) "node"
+      == [ "  if ip route replace 10.50.0.0/16 dev eth1 via 10.9.9.1 proto 240; then" ];
+    routeLinkScope =
+      routeCommands (routeCluster {
+        local = {
+          destination = "10.60.0.0/16";
+          via = { device = "eth1"; };
+        };
+      }) "node"
+      == [ "  if ip route replace 10.60.0.0/16 dev eth1 proto 240; then" ];
+    routeMultipath =
+      routeCommands (routeCluster {
+        storage = {
+          destination = "10.70.0.0/16";
+          nexthops = [
+            "192.0.2.1"
+            { address = "gw"; }
+          ];
+        };
+      }) "node"
+      == [ "  if ip route replace 10.70.0.0/16 nexthop via 192.0.2.1 nexthop via 10.9.9.1 proto 240; then" ];
+    routeMetricAndOptions =
+      routeCommands (routeCluster {
+        lab = {
+          destination = "10.80.0.0/16";
+          via = "192.0.2.1";
+          metric = 100;
+          options = {
+            scope = "global";
+            mtu = "1400";
+          };
+        };
+      }) "node"
+      == [ "  if ip route replace 10.80.0.0/16 via 192.0.2.1 mtu 1400 scope global metric 100 proto 240; then" ];
+    routeIpv6 =
+      routeCommands (routeCluster {
+        v6 = {
+          destination = "2001:db8::/32";
+          via = "fd00::1";
+        };
+      }) "node"
+      == [ "  if ip -6 route replace 2001:db8::/32 via fd00::1 proto 240; then" ];
+
+    # Cluster networks expand to one route per CIDR.
+    routeNetworkDestination =
+      routeCommands
+        (routeClusterWith {
+          networks.storage = {
+            cidrs = [
+              "10.50.0.0/16"
+              "10.51.0.0/16"
+            ];
+            tags = [ "storage" ];
+          };
+          routes.storage = {
+            destination = { network = "storage"; };
+            via = "192.0.2.1";
+          };
+        })
+        "node"
+      == [
+        "  if ip route replace 10.50.0.0/16 via 192.0.2.1 proto 240; then"
+        "  if ip route replace 10.51.0.0/16 via 192.0.2.1 proto 240; then"
+      ];
+
+    # A cluster route reaches exactly the nodes whose selector resolves.
+    routeClusterInheritance =
+      let
+        c = routeClusterWith {
+          clusterRoutes.storage = {
+            destination = "10.50.0.0/16";
+            via = { tags = [ "storage-gw" ]; };
+          };
+        };
+      in
+      routeCommands c "node" == [ "  if ip route replace 10.50.0.0/16 via 10.9.9.1 proto 240; then" ];
+
+    routeClusterInert =
+      let
+        c = routeClusterWith {
+          clusterRoutes.storage = {
+            destination = "10.50.0.0/16";
+            via = { tags = [ "absent-tag" ]; };
+          };
+        };
+      in
+      routeScript c "node" == "";
+
+    routeCrossCluster =
+      routeCommands
+        (routeClusterWith {
+          clusterRoutes.cross = {
+            destination = "10.60.0.0/16";
+            via = {
+              cluster = "other";
+              address = "primary";
+            };
+          };
+        })
+        "node"
+      == [ "  if ip route replace 10.60.0.0/16 via 10.9.9.9 proto 240; then" ];
+
+    # ── route guards ──
+    routeRejectsBothViaAndNexthops = failedRoute (routeCluster {
+      bad = {
+        destination = "10.1.0.0/16";
+        via = "192.0.2.1";
+        nexthops = [ "192.0.2.2" ];
+      };
+    }) "node";
+    routeRejectsNeither = failedRoute (routeCluster {
+      bad = { destination = "10.1.0.0/16"; };
+    }) "node";
+    routeRejectsDuplicateDestination = failedRoute (routeCluster {
+      a = {
+        destination = "10.1.0.0/16";
+        via = "192.0.2.1";
+      };
+      b = {
+        destination = "10.1.0.0/16";
+        via = "192.0.2.2";
+      };
+    }) "node";
+    routeAllowsDuplicateWithDistinctMetric =
+      routeCommands (routeCluster {
+        a = {
+          destination = "10.1.0.0/16";
+          via = "192.0.2.1";
+          metric = 100;
+        };
+        b = {
+          destination = "10.1.0.0/16";
+          via = "192.0.2.2";
+          metric = 200;
+        };
+      }) "node"
+      == [
+        "  if ip route replace 10.1.0.0/16 via 192.0.2.1 metric 100 proto 240; then"
+        "  if ip route replace 10.1.0.0/16 via 192.0.2.2 metric 200 proto 240; then"
+      ];
+    routeRejectsOwnSubnet = failedRoute (routeCluster {
+      bad = {
+        destination = "192.0.2.0/24";
+        via = "192.0.2.1";
+      };
+    }) "node";
+    routeAllowsOwnSubnetWhenIntentional =
+      routeCommands (routeCluster {
+        ok = {
+          destination = "192.0.2.0/24";
+          via = "192.0.2.1";
+          allowConnected = true;
+        };
+      }) "node"
+      == [ "  if ip route replace 192.0.2.0/24 via 192.0.2.1 proto 240; then" ];
+    routeRejectsReservedOption = failedRoute (routeCluster {
+      bad = {
+        destination = "10.2.0.0/16";
+        via = "192.0.2.1";
+        options.table = "100";
+      };
+    }) "node";
+    routeRejectsUnknownOption = failedRoute (routeCluster {
+      bad = {
+        destination = "10.2.0.0/16";
+        via = "192.0.2.1";
+        options.nonsense = "1";
+      };
+    }) "node";
+    routeRejectsUnknownNetwork = failedRoute (routeCluster {
+      bad = {
+        destination = { network = "absent"; };
+        via = "192.0.2.1";
+      };
+    }) "node";
+    routeRejectsAmbiguousTag = failedRoute (routeCluster {
+      bad = {
+        destination = "10.3.0.0/16";
+        via = { tags = [ ]; };
+      };
+    }) "node";
+    routeRejectsClusterDevice = failedRoute (routeClusterWith {
+      clusterRoutes.bad = {
+        destination = "10.4.0.0/16";
+        via = {
+          address = "primary";
+          device = "eth0";
+        };
+      };
+    }) "node";
+
+    # ── route security ──
+    # A value that would break out of a command line is rejected by the value
+    # pattern before it can reach the script (D56).
+    routeRejectsShellMetacharacters = failedRoute (routeCluster {
+      bad = {
+        destination = "10.5.0.0/16";
+        via = "192.0.2.1";
+        options.scope = "global; touch /tmp/pwned";
+      };
+    }) "node";
+    # Even a value that passes the pattern is rendered as one quoted argument.
+    routeQuotesOptionValue =
+      let
+        script = routeScript (routeCluster {
+          ok = {
+            destination = "10.5.0.0/16";
+            via = "192.0.2.1";
+            options.scope = "global";
+          };
+        }) "node";
+      in
+      lib.hasInfix "scope global" script;
+    routeRejectsInjectedDevice = failedRoute (routeCluster {
+      bad = {
+        destination = "10.5.0.0/16";
+        via = {
+          address = "primary";
+          device = "eth0; touch /tmp/pwned";
+        };
+      };
+    }) "node";
+    routeRejectsInjectedOptionValue = failedRoute (routeCluster {
+      bad = {
+        destination = "10.5.0.0/16";
+        via = "192.0.2.1";
+        options.scope = "global; touch /tmp/pwned";
+      };
+    }) "node";
+    # The ownership marker is a framework literal, never configuration.
+    routeOwnershipProto =
+      lib.hasInfix "proto 240" (routeScript (routeCluster {
+        default = {
+          destination = "0.0.0.0/0";
+          via = "192.0.2.1";
+        };
+      }) "node");
+    # The pre-flush is scoped to the ownership marker.
+    routeScopedFlush =
+      lib.hasInfix "ip route flush proto 240" (routeScript (routeCluster {
+        default = {
+          destination = "0.0.0.0/0";
+          via = "192.0.2.1";
+        };
+      }) "node");
+    # A failing route must not abort the script before later routes (D51).
+    routeFailureIsolation =
+      let
+        script = routeScript (routeCluster {
+          a = {
+            destination = "10.1.0.0/16";
+            via = "192.0.2.1";
+          };
+          b = {
+            destination = "10.2.0.0/16";
+            via = "192.0.2.2";
+          };
+        }) "node";
+      in
+      !(lib.hasInfix "set -e" script)
+      && lib.hasInfix "failed=1" script
+      && lib.hasInfix "exit 1" script;
+    # The readiness gate tests on-link resolvability, not mere resolvability.
+    routeReadinessGate =
+      lib.hasInfix "grep -q ' via '" (routeScript (routeCluster {
+        default = {
+          destination = "0.0.0.0/0";
+          via = "192.0.2.1";
+        };
+      }) "node");
   };
 }

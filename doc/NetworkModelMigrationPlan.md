@@ -1296,33 +1296,33 @@ NAT and resolvers remain out of scope.
 
 7b — implementation, after review:
 
-- [ ] Add `network.routes` at node and cluster scope, `clusters.<c>.network.networks`, and
+- [x] Add `network.routes` at node and cluster scope, `clusters.<c>.network.networks`, and
       `routes`/`networks` to `reservedProviderNames`.
-- [ ] Add `via` resolution (literal, address, tags, optional `device`), `nexthops` ECMP
+- [x] Add `via` resolution (literal, address, tags, optional `device`), `nexthops` ECMP
       resolution, cross-cluster resolution, destination expansion, derived `onlink`, and
       validation.
-- [ ] Add the route oneshot: on-link readiness gate, scoped pre-flush by `(proto, table)`,
+- [x] Add the route oneshot: on-link readiness gate, scoped pre-flush by `(proto, table)`,
       independent per-route application, non-zero exit on failure, and
       `ManageForeignRoutes = false` on networkd.
-- [ ] Render the unit with `lib.escapeShellArgs`; never splice strings.
-- [ ] Constrain `device`, `options` keys, and `options` values by pattern, and allowlist
+- [x] Render the unit with `lib.escapeShellArgs`; never splice strings.
+- [x] Constrain `device`, `options` keys, and `options` values by pattern, and allowlist
       `options` keys.
-- [ ] Reject a route that overlaps one of the node's own connected prefixes.
-- [ ] Reject two realized routes for the same `(destination, metric)`.
-- [ ] Restrict `type` to `unicast`.
-- [ ] Select the `ip`/`ip -6` family from the destination and verify the IPv6 off-link path.
-- [ ] Copy the route unit into the installation ISO.
-- [ ] Add focused tests: every `via` form including `via.device`, link-scope routes, `nexthops`
+- [x] Reject a route that overlaps one of the node's own connected prefixes.
+- [x] Reject two realized routes for the same `(destination, metric)`.
+- [x] Restrict `type` to `unicast`.
+- [x] Select the `ip`/`ip -6` family from the destination and verify the IPv6 off-link path.
+- [x] Copy the route unit into the installation ISO.
+- [x] Add focused tests: every `via` form including `via.device`, link-scope routes, `nexthops`
       including a default route, cross-cluster `via`, network destinations, cluster-scope
       inheritance, derived `onlink` in both directions, `metric`, both backends, and a test
       asserting a `match` provider's `.network` unit is neither perturbed nor shadowed.
-- [ ] Add failure tests: one invalid route does not prevent the default route or later routes;
+- [x] Add failure tests: one invalid route does not prevent the default route or later routes;
       a foreign route with another `proto` survives the pre-flush; a renamed declaration is
       cleaned up; a not-ready next hop is reported as unreachable rather than as a config error.
-- [ ] Add security tests: an injected device name or `options` value cannot execute a command; a
+- [x] Add security tests: an injected device name or `options` value cannot execute a command; a
       route overlapping a connected prefix is rejected; a duplicate `(destination, metric)` is
       rejected; a rejected `options` key names the phase that will add it.
-- [ ] Run `nix flake check --no-build` and `./tests/tooling.sh`.
+- [x] Run `nix flake check --no-build` and `./tests/tooling.sh`.
 
 ### Exit criteria
 
