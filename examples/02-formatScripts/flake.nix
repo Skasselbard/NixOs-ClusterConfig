@@ -2,7 +2,7 @@
   inputs = {
 
     # Import nixpkgs
-    nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
 
     # Import the ClusterConfig flake
     clusterConfigFlake = {
@@ -37,6 +37,7 @@
       configurations = (import ../00-exampleConfigs) { inherit pkgs; };
       secrets = configurations.secrets;
       machines = configurations.machines;
+      staticInterfaces = configurations.staticInterfaces;
 
     in
     let
@@ -80,8 +81,16 @@
                   inherit system;
                   nixosModules = [
                     machines.vm0
+                    staticInterfaces.vm0
                     inputs.disko.nixosModules.default
                   ];
+
+                  network = {
+                    inference.eth0.addresses.primary = {
+                      cidr = "192.168.122.0/24";
+                    };
+                    name.dns.aliases = [ "vm0" ];
+                  };
 
                   deployment = {
                     targetHost = "192.168.122.200";
@@ -101,8 +110,16 @@
                   inherit system;
                   nixosModules = [
                     machines.vm1
+                    staticInterfaces.vm1
                     inputs.disko.nixosModules.default
                   ];
+
+                  network = {
+                    inference.eth0.addresses.primary = {
+                      cidr = "192.168.122.0/24";
+                    };
+                    name.dns.aliases = [ "vm1" ];
+                  };
 
                   deployment = {
                     targetHost = "192.168.122.201";
@@ -124,8 +141,16 @@
                   inherit system;
                   nixosModules = [
                     machines.vm2
+                    staticInterfaces.vm2
                     inputs.disko.nixosModules.default
                   ];
+
+                  network = {
+                    inference.eth0.addresses.primary = {
+                      cidr = "192.168.122.0/24";
+                    };
+                    name.dns.aliases = [ "vm2" ];
+                  };
 
                   deployment = {
                     targetHost = "192.168.122.202";

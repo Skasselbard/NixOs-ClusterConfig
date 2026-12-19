@@ -102,12 +102,19 @@ let
     service:
     if isPath service.sopsRoot then
       {
-        nixPath = toString service.sopsRoot;
+        # Interpolating a path keeps its Nix string context, so derivations that
+        # embed this path depend on the materialized store copy. `toString`
+        # would drop the context and leave a dangling source-tree path.
+        nixPath = "${service.sopsRoot}";
+        # Source-layout path (without context) used only to map the evaluated
+        # sops root back to the working tree in helper scripts.
+        sourcePath = toString service.sopsRoot;
         osPath = null;
       }
     else
       {
-        nixPath = toString service.sopsRoot.nixPath;
+        nixPath = "${service.sopsRoot.nixPath}";
+        sourcePath = toString service.sopsRoot.nixPath;
         osPath = service.sopsRoot.osPath;
       };
 
@@ -338,7 +345,10 @@ let
       if keySource.native.publicKey != null then
         "printf '%s\\n' ${lib.escapeShellArg keySource.native.publicKey}"
       else if keySource.native.publicKeyFile != null then
-        "cat ${lib.escapeShellArg (toString keySource.native.publicKeyFile)}"
+        let
+          publicKeyFile = "${keySource.native.publicKeyFile}";
+        in
+        "cat ${lib.escapeShellArg publicKeyFile}"
       else
         ""
     else

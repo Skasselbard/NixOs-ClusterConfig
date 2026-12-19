@@ -199,7 +199,7 @@ Every projected `sops.secrets` entry receives an explicit `sopsFile`. The servic
 
 ### 7.4 Root marker
 
-The sops root contains a committed `.secret-service-root` marker with schema version `1`, a non-empty random `rootId`, cluster names and FQDN. Evaluation tolerates a missing marker; mutating helpers require it, validate the schema and `rootId`, verify that the current cluster is listed, and compare the evaluated marker with the working-tree marker. `secretsInitRoot` creates the marker and empty placeholder sops files during bootstrap; it is safe to repeat. `secretSet` creates an encrypted file when its placeholder is empty. The marker contains no secrets and is a safety guard, not an authorization boundary.
+The sops root contains a committed `.secret-service-root` marker with schema version `1`, a non-empty random `rootId`, cluster names and FQDN. Evaluation tolerates a missing marker; mutating helpers require it, validate the schema and `rootId`, verify that the current cluster is listed, and compare the evaluated marker with the working-tree marker. `secretsInitRoot` creates the marker and empty placeholder sops files during bootstrap; it is safe to repeat. Empty placeholders are not deployable: they have no recipient metadata or declared keys, and both the sops-nix build-time key check and `secretsCheck` reject them. Populate every declared secret with `secretSet` or `secretEdit` before deployment; `secretsSyncKeyHolders` skips and reports empty placeholders. `secretSet` creates an encrypted file when its placeholder is empty. The marker contains no secrets and is a safety guard, not an authorization boundary.
 
 ## 8. Projection rules
 
@@ -257,20 +257,21 @@ Template `content` is called with the NixOS `config` so it can use `config.sops.
 
 - `sops.validateSopsFiles = true` (sops-nix default) builds a manifest and runs `sops-install-secrets -check-mode=sopsfile`.
 - That check parses encrypted YAML/JSON without decrypting and verifies that every declared `key` exists.
-- Missing keys fail the build.
+- Missing keys fail the build. An empty placeholder sops file created by `secretsInitRoot` has no keys and therefore fails with `the key '...' cannot be found`; populate all declared secrets before building the system.
 - The check does not cover binary/dotenv/INI key existence, empty values, or value types.
 
 ### 9.2 `secretsCheck`
 
-Read-only, per machine. It verifies:
+Read-only, per machine. It is a pre-deployment preflight and does not inspect deployed runtime files or templates. It verifies:
 
 1. The configured key source is resolvable.
 2. The target key file exists and its derived public key matches the configured source (age/keepass).
-3. Every sops file used by the machine has exactly the expected recipients: the machine, the relevant secret group or cluster selection, and the admin key.
-4. No unexpected age recipients are present. Recipient comparison requires structured YAML/JSON metadata; binary files are reported as skipped.
-5. Every declared key decrypts from its sops file.
-6. Template placeholders reference declared secrets at evaluation time.
-7. `neededForUsers`, owner and group constraints hold where evaluable.
+3. Every sops file used by the machine exists and is non-empty. Empty placeholders are rejected with an explicit message pointing to `secretSet`/`secretEdit`, before recipient or key extraction can produce a misleading key-mismatch error.
+4. Every sops file used by the machine has exactly the expected recipients: the machine, the relevant secret group or cluster selection, and the admin key.
+5. No unexpected age recipients are present. Recipient comparison requires structured YAML/JSON metadata; binary files are reported as skipped.
+6. Every declared key decrypts from its sops file.
+7. Template placeholders reference declared secrets at evaluation time.
+8. `neededForUsers`, owner and group constraints hold where evaluable.
 
 It must not install, decrypt to persistent storage, or modify the repository.
 
@@ -304,7 +305,7 @@ All commands are parameterless except `secretSet`, which takes `--key` and reads
 
 | Command | Purpose |
 |---|---|
-| `nix run .#<clusterName>.secrets.secretsInitRoot` | Create the initial secret-root marker and empty placeholder sops files. |
+| `nix run .#<clusterName>.secrets.secretsInitRoot` | Create the initial secret-root marker and empty placeholder sops files. Placeholders must be populated before deployment. |
 | `nix run .#<clusterName>.secrets.secretsSyncKeyHolders` | Regenerate `<sopsRoot>/.sops.yaml`, run `sops updatekeys`, and rotate data keys when recipients changed. |
 | `nix run .#<clusterName>.secrets.secretsRotate` | Rotate data keys for all managed sops files. |
 | `nix run .#<clusterName>.secrets.secretEdit` | Edit the cluster sops file. |
@@ -319,7 +320,7 @@ The package path determines the scope: a machine command lives under `<clusterNa
 
 ### 10.3 `secretsCheck`
 
-Per machine. Read-only. See section 9.2.
+Per machine. Read-only pre-deployment preflight. See section 9.2.
 
 ### 10.4 `secretsInstallKey`
 
@@ -337,8 +338,8 @@ Cluster-level. Mutates the repository and reports the changed files.
 
 1. Derive public keys at runtime from `adminKeySource`, managed machine key sources, groups and custom sops files, then generate `<sopsRoot>/.sops.yaml`.
 2. Build the managed file set from machine files, group files, the cluster file and explicit `sopsFile` paths.
-3. Run `sops updatekeys` on managed files.
-4. If the generated `<sopsRoot>/.sops.yaml` changed, rotate data keys for all managed files.
+3. Run `sops updatekeys` on non-empty managed files. Empty placeholder files are skipped and reported with a warning pointing to `secretSet`/`secretEdit`; unused placeholders with no referenced secrets are not warned about.
+4. If the generated `<sopsRoot>/.sops.yaml` changed, rotate data keys for all non-empty managed files.
 5. Stage changes and restore prior file contents on failure.
 6. Report changed files.
 

@@ -73,6 +73,73 @@ Key points:
 - **Machines** define per-host NixOS config and deployment settings
 - The result of `buildCluster` is returned directly as the flake output
 
+### Networking in this example
+
+The address itself is still ordinary NixOS configuration. It lives in
+[`00-exampleConfigs/machines/staticInterface.nix`](../00-exampleConfigs/machines/staticInterface.nix)
+and is added to each machine as `staticInterfaces.vmN`:
+
+```nix
+networking.interfaces."eth0".ipv4.addresses = [
+  { address = "192.168.122.200"; prefixLength = 24; }
+];
+networking.defaultGateway = "192.168.122.1";
+```
+
+Later examples drop it and declare their addresses
+with the ClusterConfig network model instead.
+
+What the cluster adds on top is the **name** for that address, so the DNS service
+has something to publish:
+
+```nix
+network = {
+  # Read the address plain NixOS already put on eth0. Nothing is duplicated.
+  inference.eth0.addresses.primary = { cidr = "192.168.122.0/24"; };
+  # The node name publishes the FQDN (vm0.example.com). Add the short name
+  # so `ping vm0` works too.
+  name.dns.aliases = [ "vm0" ];
+};
+```
+
+`inference` is the only address provider used here. It does not configure
+anything — it reads an address that already exists. The other providers, and
+routes, arrive in later examples.
+
+#### Why the `inference` declaration is required
+
+The DNS service does **not** read `networking.interfaces`. It publishes the
+addresses the cluster knows about, and the cluster only knows about addresses
+that were declared under `network.*`.
+
+So if you configure the address with plain NixOS networking and declare nothing
+under `network`, `simple-dns` publishes nothing and `ping vm0` fails — even
+though the address is configured and reachable by IP. `name.dns.aliases` alone
+does not help either: a name with no address has nothing to point at.
+
+`inference` is the bridge between the two worlds. It reads the address that
+plain NixOS configuration already put on the interface, so the cluster knows
+about it without the address being written down twice.
+
+#### What `cidr` does
+
+`cidr` narrows which address on the interface to infer:
+
+```nix
+inference.eth0.addresses.primary = { cidr = "192.168.122.0/24"; };
+```
+
+- The provider must find **exactly one** address on `eth0` inside that CIDR.
+  Zero matches or several matches is an error that lists the candidates.
+- It also selects the address family, so `family` can be omitted. Without
+  `cidr`, every address on the interface is a candidate and `family` is
+  required.
+- It does not configure anything. It only says which existing address to read.
+
+Here `eth0` has a single address, so `cidr` is not strictly needed — but it
+makes the intent explicit and keeps the declaration correct if a second address
+is ever added to the interface.
+
 ## Deployment
 
 ### 1. Build ISO images

@@ -733,19 +733,41 @@ bind = { tags = [ "svc" ]; };    # exactly one local address with all tags
 ```
 
 `bind` is a declaration. For `ip`, its resolver resolves it independently on every serving
-node into `servingNodes.<node>.bind`:
+node into a normalized listener binding at `servingNodes.<node>.bind`:
 
 ```nix
-bind = "any" | "loopback" | <resolved address object>;
+bind = {
+  mode = "any" | "loopback" | "address";
+  ipv4 = { address = "..."; } | null;
+  ipv6 = { address = "..."; } | null;
+};
 ```
 
-The address object is the same shape as a resolved node address. `{ address = ... }` and
-`{ tags = ... }` are alternatives; tags are a conjunction. Bind never selects a cluster address,
-never selects a node, and never creates targets. A name or tag selector must match exactly one
-local address on every serving node; a missing or ambiguous match is an error. These checks run
-in the built-in `ip` resolver. The framework does not inspect `servingNodes.<node>.bind`.
+The declaration is mapped to the resolved value as follows:
 
-| Endpoint | `bind` default |
+| Declaration | `mode` | `bind.ipv4.address` | `bind.ipv6.address` |
+| --- | --- | --- | --- |
+| `"any"` | `"any"` | `0.0.0.0` | `::` |
+| `"loopback"` | `"loopback"` | `127.0.0.1` | `::1` |
+| address name or tag selector | `"address"` | selected IPv4 address, or `null` | selected IPv6 address, or `null` |
+
+The endpoint resolver performs this normalization; service implementations do not parse the
+`"any"` and `"loopback"` declaration strings. `mode` preserves the semantic choice for services
+that need to map it to their own syntax (for example `*`, an empty host, or socket activation).
+`ipv4` and `ipv6` are literal per-family listener addresses without routing prefixes; a service
+chooses the family or families it listens on. `0.0.0.0` covers IPv4 only; an IPv6 or dual-stack
+service uses `bind.ipv6.address` (`::`) or opens listeners for both families. Wildcard and
+loopback are listener semantics, not node addresses, so they are not added to
+`network.addresses`. See
+[D68](Decisions.md#d68-resolved-binds-normalize-wildcard-and-loopback-to-family-addresses).
+
+`{ address = ... }` and `{ tags = ... }` are alternatives; tags are a conjunction. Bind never
+selects a cluster address, never selects a node, and never creates targets. A name or tag
+selector must match exactly one local address on every serving node; a missing or ambiguous
+match is an error. These checks run in the built-in `ip` resolver. The framework does not
+inspect `servingNodes.<node>.bind` for extension endpoint types; each type owns its node data.
+
+| Endpoint | Declaration `bind` default |
 | --- | --- |
 | `ip` with a node `address` selector | the same node address |
 | `ip` with a cluster `address` selector | **required** |
@@ -994,12 +1016,18 @@ clusterConfig.clusters.lab.network.endpoints.kubernetes.ip.api = {
   required = true;
   servingRoles = [ "controlPlane" ];
   servingNodes = {
-    cp1 = { bind = "any"; };
+    cp1 = {
+      bind = {
+        mode = "any";
+        ipv4 = { address = "0.0.0.0"; };
+        ipv6 = { address = "::"; };
+      };
+    };
   };
   intents.visibility = "cluster";
 
-  address = { node = "primary"; };
-  bind = "any";
+  address = { node = "primary"; }; # declaration
+  bind = "any"; # declaration; resolved per-node value is in servingNodes
   port = 6443;
   protocol = "tcp";
 
@@ -1043,7 +1071,7 @@ clusterConfig.clusters.lab.network.endpoints.kubernetes.ip.api = {
 ```
 
 A resolved `hostname` endpoint has the same common fields, `hostname`/`aliases`/`bind`/`port`,
-a target list, a serving-node map with one `bind` entry per serving node, and:
+a target list, a serving-node map with one normalized `bind` entry per serving node, and:
 
 ```nix
 names = {

@@ -2,14 +2,14 @@
   inputs = {
 
     # Import nixpkgs
-    nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
 
     # Import Home Manager.
     # By declaring it here and using `follows`, we override the version
     # bundled with ClusterConfig to ensure all inputs use the same nixpkgs.
     # The Home Manager version should match your nixpkgs channel (25.05 → release-25.05).
     home-manager = {
-      url = "github:nix-community/home-manager/release-26.05";
+      url = "github:nix-community/home-manager/release-26.11";
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
@@ -48,6 +48,7 @@
       configurations = (import ../00-exampleConfigs) { inherit pkgs; };
       secrets = configurations.secrets;
       machines = configurations.machines;
+      staticInterfaces = configurations.staticInterfaces;
 
       # Home Manager modules imported from the shared config folder.
       # These are standard Home Manager modules (with `_class = "homeManager"`).
@@ -130,9 +131,16 @@
                   };
                   nixosModules = [
                     machines.vm0
+                    staticInterfaces.vm0
                     inputs.disko.nixosModules.default
                     ../00-exampleConfigs/machines/hm-bug-workaround.nix
                   ];
+                  network = {
+                    inference.eth0.addresses.primary = {
+                      cidr = "192.168.122.0/24";
+                    };
+                    name.dns.aliases = [ "vm0" ];
+                  };
                 };
 
                 vm1 = {
@@ -142,9 +150,16 @@
                   };
                   nixosModules = [
                     machines.vm1
+                    staticInterfaces.vm1
                     inputs.disko.nixosModules.default
                     ../00-exampleConfigs/machines/hm-bug-workaround.nix
                   ];
+                  network = {
+                    inference.eth0.addresses.primary = {
+                      cidr = "192.168.122.0/24";
+                    };
+                    name.dns.aliases = [ "vm1" ];
+                  };
                 };
 
                 vm2 = {
@@ -154,9 +169,16 @@
                   };
                   nixosModules = [
                     machines.vm2
+                    staticInterfaces.vm2
                     inputs.disko.nixosModules.default
                     ../00-exampleConfigs/machines/hm-bug-workaround.nix
                   ];
+                  network = {
+                    inference.eth0.addresses.primary = {
+                      cidr = "192.168.122.0/24";
+                    };
+                    name.dns.aliases = [ "vm2" ];
+                  };
                 };
 
               };

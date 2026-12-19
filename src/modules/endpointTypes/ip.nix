@@ -122,7 +122,7 @@ let
           selector = (selectorValue endpoint).node;
           label = "ip endpoint '${endpoint.endpointName}' on node '${nodeName}'";
         };
-        bind =
+        bindSource =
           if endpoint.bind == null then
             selected.value
           else
@@ -131,6 +131,7 @@ let
               bind = endpoint.bind;
               label = "ip endpoint '${endpoint.endpointName}' on node '${nodeName}'";
             };
+        bind = helpers.normalizeBind bindSource;
         targetVisibility = selected.value.intents.visibility or "cluster";
       in
       {
@@ -138,6 +139,7 @@ let
           nodeName
           selected
           bind
+          bindSource
           targetVisibility
           ;
         target = {
@@ -153,14 +155,14 @@ let
     endpoint: entry:
     if entry.targetVisibility == "loopback" then
       if
-        entry.bind == "loopback"
-        || (builtins.isAttrs entry.bind && (entry.bind.intents.visibility or "cluster") == "loopback")
+        entry.bindSource == "loopback"
+        || (builtins.isAttrs entry.bindSource && (entry.bindSource.intents.visibility or "cluster") == "loopback")
       then
         true
       else
         throw "endpoint: ip endpoint '${endpoint.endpointName}' on node '${entry.nodeName}' targets a loopback address and must bind loopback"
     else if entry.targetVisibility == "node" then
-      if entry.bind == entry.target.address then
+      if entry.bindSource == entry.target.address then
         true
       else
         throw "endpoint: ip endpoint '${endpoint.endpointName}' on node '${entry.nodeName}' targets a node address and must bind the same address"
@@ -210,11 +212,13 @@ in
               if endpoint.bind == null then
                 throw "endpoint: ip endpoint '${endpoint.endpointName}' requires bind when address is a cluster selector"
               else
-                helpers.resolveBind {
-                  addresses = servingNodes.${nodeName}.network.addresses or { };
-                  bind = endpoint.bind;
-                  label = "ip endpoint '${endpoint.endpointName}' on node '${nodeName}'";
-                };
+                helpers.normalizeBind (
+                  helpers.resolveBind {
+                    addresses = servingNodes.${nodeName}.network.addresses or { };
+                    bind = endpoint.bind;
+                    label = "ip endpoint '${endpoint.endpointName}' on node '${nodeName}'";
+                  }
+                );
             nodeData = builtins.listToAttrs (
               map (
                 nodeName:

@@ -61,15 +61,7 @@ Three VMs with two cluster users deployed on all machines:
 
 ## Deployment
 
-Since the machines are already installed (from Example 01), use **colmena** to push the updated configuration:
-
-```bash
-nix run .#colmena apply
-```
-
-This deploys all machines from all clusters in the flake. Without additional flags, it deploys everything.
-
-Alternatively, deploy machines individually:
+Since the machines are already installed (from Example 01), they can be deployed directly:
 
 ```bash
 nix run .#example.vm0.deploy
@@ -87,10 +79,10 @@ Or use the helper script: `bash deploy.sh`
    ssh root@192.168.122.200
    ```
 
-2. Connect as admin — you should see a colored starship prompt:
+2. Switch to admin while you are logged in — you should see a colored starship prompt:
 
    ```bash
-   ssh admin@192.168.122.200
+   su admin
    ```
 
 > **Tip:** You may need [Nerd Fonts](https://www.nerdfonts.com/) installed on your local machine to display all starship symbols correctly.

@@ -116,6 +116,33 @@ let
     else
       throw "endpoint: ${label} bind must be \"any\", \"loopback\", or an address selector";
 
+  # Normalize a resolved bind selection into the listener view service
+  # implementations consume. "any" and "loopback" are declaration sentinels;
+  # each family gets its literal bind address. Explicit addresses keep only
+  # their address payload, not routing prefixes.
+  normalizeBind =
+    bind:
+    if builtins.isString bind && bind == "any" then
+      {
+        mode = "any";
+        ipv4 = { address = "0.0.0.0"; };
+        ipv6 = { address = "::"; };
+      }
+    else if builtins.isString bind && bind == "loopback" then
+      {
+        mode = "loopback";
+        ipv4 = { address = "127.0.0.1"; };
+        ipv6 = { address = "::1"; };
+      }
+    else if builtins.isAttrs bind then
+      {
+        mode = "address";
+        ipv4 = if (bind.ipv4 or null) != null then { inherit (bind.ipv4) address; } else null;
+        ipv6 = if (bind.ipv6 or null) != null then { inherit (bind.ipv6) address; } else null;
+      }
+    else
+      throw "endpoint: resolved bind must be \"any\", \"loopback\", or a resolved address";
+
   dnsLabelPattern = "[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?";
 
   validateDnsName =
@@ -187,6 +214,7 @@ in
     matchesSelector
     minVisibility
     minVisibilityOf
+    normalizeBind
     resolveAddress
     resolveBind
     resolveIpAddress

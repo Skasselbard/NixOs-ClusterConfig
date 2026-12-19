@@ -38,6 +38,7 @@ let
     in
     ''
       sops_root_store=${escapeShellArg spec.nixPath}
+      sops_root_source=${escapeShellArg spec.sourcePath}
       sops_root_os=${escapeShellArg osPath}
       export PATH="${pkgs.coreutils}/bin:${pkgs.git}/bin:${pkgs.gnugrep}/bin:${pkgs.gnused}/bin:$PATH"
 
@@ -107,15 +108,18 @@ let
           else
             flake_prefix="''${flake_root#"$repo_root"/}/"
           fi
-          case "$sops_root_store" in
+          # `sops_root_store` is a copied store path (for example
+          # /nix/store/<hash>-secrets), so map the source-layout path back to
+          # the working tree instead of slicing the store path directly.
+          case "$sops_root_source" in
             /nix/store/*)
-              sops_root_rel="''${sops_root_store#/nix/store/*/}"
+              sops_root_rel="''${sops_root_source#/nix/store/*/}"
               case "$sops_root_rel" in
                 "$flake_prefix"*) sops_root_rel="''${sops_root_rel#"$flake_prefix"}" ;;
               esac
               sops_root="$sops_root_rel"
               ;;
-            *) sops_root="$sops_root_store" ;;
+            *) sops_root="$sops_root_source" ;;
           esac
         fi
         if [ -n "$flake_root" ]; then
@@ -345,6 +349,14 @@ let
           echo "ERROR: sops file does not exist: $sops_file" >&2
           exit 1
         }
+        if [ ! -s "$sops_file" ]; then
+          echo "ERROR: sops file is empty: $sops_file" >&2
+          echo "It is an empty placeholder with no recipient metadata or declared keys." >&2
+          echo "Populate declared secrets with secretSet or secretEdit before deployment:" >&2
+          echo "  nix run .#${clusterName}.secretSet -- --key <user>/<secret>" >&2
+          echo "  nix run .#${clusterName}.${machineName}.secretSet -- --key <user>/<secret>" >&2
+          exit 1
+        fi
       done
 
       ${keyEnv}
@@ -589,6 +601,9 @@ let
         else
           "";
       keepassDb = escapeShellArg (if keepass.databasePath == null then "" else toString keepass.databasePath);
+      keepassCreateKeyFileArg = optionalString (keepass.keyFilePath != null) (
+        "--set-key-file ${escapeShellArg keepass.keyFilePath}"
+      );
       keepassEntry = escapeShellArg keepassEntryValue;
       publicCommand = secretLib.keySourcePublicKeyCommand keySourceWithEntry;
     in
@@ -628,6 +643,16 @@ let
           ${passwordSetup}
           entry_key="$(grep '^AGE-SECRET' "$tmp_key")"
           test -n "$entry_key" || { echo "ERROR: generated age key has no private identity line" >&2; exit 1; }
+          if [ ! -e ${keepassDb} ]; then
+            if [ -z "''${password:-}" ]; then
+              echo "ERROR: KeePass database does not exist: ${keepassDb}" >&2
+              echo "Configure keepass.passwordFile or keepass.passwordCommand so it can be created." >&2
+              exit 1
+            fi
+            mkdir -p "$(dirname ${keepassDb})"
+            printf '%s\n%s\n' "$password" "$password" \
+              | ${keepassxc} db-create -q -p ${keepassCreateKeyFileArg} ${keepassDb}
+          fi
           if [ "$force" -ne 1 ] && ${keepassExtract} >/dev/null 2>&1; then
             echo "ERROR: KeePass entry already exists: ${keepassEntryValue}; pass --force to overwrite it." >&2
             exit 1
@@ -729,6 +754,7 @@ let
     { clusterConfig }:
     let
       service = secretLib.serviceOf clusterConfig;
+      clusterName = secretLib.clusterNameOf clusterConfig;
       adminTarget = {
         name = "admin";
         keySource = secretLib.adminKeySourceOf clusterConfig;
@@ -746,6 +772,9 @@ let
       managedTargets = filter (
         target: target.keySource.type == "age" || target.keySource.type == "keepass"
       ) ([ adminTarget ] ++ machineTargets);
+      managedFiles = attrNames (managedFileRecipients {
+        inherit service clusterName clusterConfig;
+      });
       commands = map (
         target:
         "${pkgs.writeShellScriptBin "secretsKeyGenerate-${target.name}" (
@@ -759,6 +788,26 @@ let
     in
     ''
       set -euo pipefail
+      ${sopsRootResolve service}
+
+      existing_sops=0
+      for file in ${shellList managedFiles}; do
+        sops_file="$(sops_path "$file")"
+        if [ -s "$sops_file" ]; then
+          if [ "$existing_sops" -eq 0 ]; then
+            echo "ERROR: refusing to regenerate all keys because managed sops files already contain data:" >&2
+          fi
+          echo "  $sops_file" >&2
+          existing_sops=1
+        fi
+      done
+      if [ "$existing_sops" -eq 1 ]; then
+        echo "" >&2
+        echo "Replacing every key holder at once would leave no identity able to decrypt and re-wrap these files." >&2
+        echo "Restore the previous key material, reset to an empty root, or replace one host key while keeping the admin key available." >&2
+        exit 1
+      fi
+
       ${optionalString (managedTargets == [ ]) ''
         echo "No managed age or KeePass key sources to generate."
       ''}
@@ -1095,6 +1144,19 @@ let
         file:
         "append_rule_file ${escapeShellArg file} ${shellList fileRecipients.${file}}"
       ) managedFiles;
+      declaredFiles = unique (
+        concatMap (
+          nodeName:
+          map (entry: entry.sopsFile) (
+            secretEntries {
+              inherit service clusterName;
+              machineName = nodeName;
+              machine = secretLib.nodeByName clusterConfig nodeName;
+              includeAllClusterSecrets = true;
+            }
+          )
+        ) (secretLib.selectedNodes service)
+      );
       adminKeyEnv = secretLib.keySourceEnv (secretLib.adminKeySourceOf clusterConfig);
     in
     ''
@@ -1216,13 +1278,26 @@ let
         printf '%s\t%s\n' "$file" "$backup" >> "$backup_index"
       }
 
+      empty_files=()
+      for file in ${shellList declaredFiles}; do
+        sops_file="$(sops_path "$file")"
+        if [ ! -s "$sops_file" ]; then
+          empty_files+=("$sops_file")
+        fi
+      done
+
       echo "Updating file keys..."
       for file in ${shellList managedFiles}; do
         sops_file="$(sops_path "$file")"
         [ -s "$sops_file" ] || continue
         echo "  $sops_file"
         backup_file "$sops_file"
-        ${sops} updatekeys --yes "$sops_file"
+        if ! ${sops} updatekeys --yes "$sops_file"; then
+          echo "ERROR: could not update key holders for $sops_file." >&2
+          echo "The current admin key must decrypt the existing data key before it can re-wrap it." >&2
+          echo "If all keys were regenerated on an existing root, restore the previous key material or use an old admin key to re-wrap the files." >&2
+          exit 1
+        fi
       done
 
       if [ "$config_changed" -eq 1 ]; then
@@ -1237,6 +1312,16 @@ let
       mv "$config_tmp" "$sops_config"
       echo "Wrote $sops_config"
       echo "Key-holder files updated. Review the changed sops files and $sops_config."
+      if [ "''${#empty_files[@]}" -gt 0 ]; then
+        echo "WARNING: ''${#empty_files[@]} managed sops file(s) are still empty:" >&2
+        for sops_file in "''${empty_files[@]}"; do
+          echo "  $sops_file" >&2
+        done
+        echo "Empty files are placeholders; they have no recipient metadata or declared keys." >&2
+        echo "Populate declared secrets with secretSet or secretEdit before deployment:" >&2
+        echo "  nix run .#${clusterName}.secretSet -- --key <user>/<secret>" >&2
+        echo "  nix run .#${clusterName}.<machine>.secretSet -- --key <user>/<secret>" >&2
+      fi
     '';
 
   sopsMutationPreamble = ''
@@ -1336,6 +1421,7 @@ let
       if [ -f "$marker" ] && [ "$force" -ne 1 ]; then
         echo "Root marker already exists: $marker"
         echo "Placeholder sops files ensured."
+        echo "Populate declared secrets with secretSet or secretEdit before deployment."
         exit 0
       fi
       root_id="$(cat /proc/sys/kernel/random/uuid)"
@@ -1348,6 +1434,8 @@ fqdn:
   - ${fqdn}
 EOF
       echo "Wrote root marker: $marker"
+      echo ""
+      echo "Populate declared secrets with secretSet or secretEdit before deployment."
       echo ""
       echo "Add it to Git and re-run Nix:"
       git_root_hint="$flake_root"

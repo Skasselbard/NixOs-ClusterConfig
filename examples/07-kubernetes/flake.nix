@@ -2,11 +2,11 @@
   inputs = {
 
     # Import nixpkgs
-    nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
 
     # HomeManager to overwrite the version used in cluster-config
     home-manager = {
-      url = "github:nix-community/home-manager/release-26.05";
+      url = "github:nix-community/home-manager/release-26.11";
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
@@ -52,6 +52,7 @@
       configurations = (import ../00-exampleConfigs) { inherit pkgs; };
       secrets = configurations.secrets;
       machines = configurations.machines;
+      staticInterfaces = configurations.staticInterfaces;
       homeModules = configurations.homeModules;
 
       # Kubernetes requires a lot of secrets and certificates
@@ -281,6 +282,7 @@
                     nixosModules = [
                       machines.vm0
                       # since the vms use disko for mounting, we still need to include the NixOs module
+                      staticInterfaces.vm0
                       inputs.disko.nixosModules.default
                       ../00-exampleConfigs/machines/hm-bug-workaround.nix
                     ];
@@ -313,6 +315,7 @@
 
                     nixosModules = [
                       machines.vm1
+                      staticInterfaces.vm1
                       inputs.disko.nixosModules.default
                       ../00-exampleConfigs/machines/hm-bug-workaround.nix
                     ];
@@ -341,6 +344,7 @@
 
                     nixosModules = [
                       machines.vm2
+                      staticInterfaces.vm2
                       inputs.disko.nixosModules.default
                       ../00-exampleConfigs/machines/hm-bug-workaround.nix
                     ];

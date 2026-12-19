@@ -118,7 +118,7 @@ machines.node1.network.routes = {
   # off-link next hop: the device must be stated, onlink follows
   vps-uplink = {
     destination = "0.0.0.0/0";
-    via = { address = "203.0.113.9"; device = "eth1"; };
+    via = { ip = "203.0.113.9"; device = "eth1"; };
   };
 
   # a prefix that is directly on a wire, with no router involved
@@ -241,11 +241,24 @@ that hop. There is no top-level `dev` field.
 
 | Form | Meaning |
 | --- | --- |
-| `via = "<literal ip>";` | literal next hop; the kernel resolves the device |
+| `via = "<literal ip>";` | shorthand for `{ ip = "<literal ip>"; }` |
+| `via = { ip = "<literal ip>"; };` | literal next hop; the kernel resolves the device |
 | `via = { address = <name>; };` | named next hop; the kernel resolves the device |
 | `via = { tags = [ ... ]; };` | tag next hop; the kernel resolves the device |
 | `via = <one of the above> // { device = <name>; };` | the link that must carry the next hop |
 | `via = { device = <name>; };` | no next hop; a link-scope route |
+
+`ip` and `address` are different things and are deliberately separate fields:
+
+- **`ip`** is a literal next-hop address — a value you write down. It is the only form that can
+  carry a `device`, which an off-link next hop requires.
+- **`address`** is an address entry name under `network.addresses.ip` — a reference the
+  framework resolves. It is not a literal IP and not a DNS name.
+
+Exactly one of `ip`, `address`, and `tags` identifies the next hop. `cluster` is rejected with
+`ip`: a literal has no cluster to resolve in. `ip` must be a host address, not a prefix; use
+`destination` for a prefix. Writing a literal IP into `address` is an error that points at `ip`,
+and writing a name into `ip` is an error that points at `address`.
 
 `device` is a **plain device name only**. There is no device tag selector: the framework has no
 device registry, and adding one to the address-provider contract would re-introduce the
@@ -289,6 +302,10 @@ The name in `{ address = "<name>"; }` is an **address entry name** under
 `network.addresses.ip.<name>`, not a DNS name under `network.names`. The two namespaces are
 separate.
 
+`{ ip = "<literal>"; }` is the literal form and is not a selector: it resolves nothing and
+matches nothing. It exists so a literal next hop can carry a `device`, which an off-link next hop
+requires.
+
 A tag selector that matches several addresses is an **error** that lists the candidates. It is
 not expanded into several routes: two routes for the same destination with the same metric are
 refused by the kernel (`File exists`), and silently adding metrics instead would change
@@ -309,7 +326,8 @@ wrapped in a `via` key:
 storage = {
   destination = { network = "storage"; };
   nexthops = [
-    "192.168.122.1"                               # literal
+    "192.168.122.1"                               # literal (shorthand for ip)
+    { ip = "192.0.2.1"; device = "eth1"; }        # literal with a device
     { address = "gw2"; }                          # named
     { tags = [ "storage-gw" ]; device = "eth2"; } # tagged, with a device constraint
   ];
@@ -435,12 +453,22 @@ to be expressible.
 A single failing route must never cost a node its working connectivity. The unit is therefore
 built in four steps.
 
-1. **Wait for on-link readiness.** All next hops must be **on-link** within a bounded window.
-   This separates "the addresses are not up yet" from "the configuration is wrong".
+1. **Wait for readiness, within a bounded window.** The unit is ordered before `network.target`
+   and does not order against the per-interface address units, so the address may not exist yet
+   when the unit runs. The gate therefore retries a bounded number of times. This separates "the
+   addresses are not up yet" from "the configuration is wrong".
 
-   The test is on-link resolvability, not mere resolvability. `ip route get <next-hop>` succeeds
-   as soon as *any* default route exists, so a plain "does it resolve" check is defeated by the
-   very default route it is meant to protect:
+   The gate branches on whether the route states a device:
+
+   - **device stated** — the next hop is *meant* to be off-link, so the gate is the device
+     existing (`ip link show dev <dev>`). Testing on-link resolvability here would reject every
+     valid off-link route.
+   - **device omitted** — the kernel must resolve the device from an on-link prefix, so the gate
+     is on-link resolvability.
+
+   The on-link test is on-link resolvability, not mere resolvability. `ip route get <next-hop>`
+   succeeds as soon as *any* default route exists, so a plain "does it resolve" check is defeated
+   by the very default route it is meant to protect:
 
    ```
    no default route:   ip route get 203.0.113.9 -> Network is unreachable
@@ -465,6 +493,28 @@ Both were verified against `ip route` in an unprivileged network namespace.
 A multipath route is atomic on its own: if one member of `nexthops` cannot be reached, none of
 that route's next hops is installed, and the previously installed route for that destination is
 left untouched.
+
+### A framework default route must not silently replace a NixOS gateway
+
+`ip route replace` matches on destination and metric, **not** on `proto`. A framework default
+route therefore replaces a `networking.defaultGateway` route even though the framework's route
+carries `proto 240` and the NixOS one does not:
+
+```
+1. NixOS defaultGateway applied:   default via 192.168.122.1 dev eth0 proto static
+2. route unit runs replace:        default via 192.168.122.1 dev eth0 proto 240
+   -> the NixOS-managed default is gone, silently replaced
+3. route unit with another gateway: default via 192.168.122.99 dev eth0 proto 240
+   -> traffic now goes to a different gateway than NixOS declared
+```
+
+The scoped pre-flush does not help: it removes only `proto 240`, and the takeover happens in the
+`replace`.
+
+The framework therefore **refuses** the combination: a `network.routes` route whose destination is
+`0.0.0.0/0` or `::/0` while `networking.defaultGateway` or `networking.defaultGateway6` is set for
+the same family fails an assertion naming both mechanisms. Keep one mechanism per destination —
+remove the NixOS gateway, or declare a non-default route.
 
 ### Ownership: the framework manages exactly its own routes
 
@@ -500,10 +550,14 @@ is a global networkd setting and a side effect worth knowing about.
 | requires `ManageForeignRoutes = false` | no | yes |
 | `table` / `ip rule` | out of scope | out of scope |
 
-IPv4 is the verified path. IPv6 requires `ip -6 route` — plain `ip route` does not select a
-family — and the off-link `via.device` plus derived `onlink` combination is **not yet verified**
-for IPv6. Until it is, IPv6 support is documented as unverified rather than assumed to mirror
-IPv4.
+IPv4 and IPv6 are both verified. IPv6 requires `ip -6 route` — plain `ip route` does not select a
+family — and the off-link `via.device` plus derived `onlink` combination was verified for IPv6 in
+an unprivileged network namespace:
+
+```
+ip -6 route replace fd00:9::/48 dev eth0 via fd00:1::9 onlink proto 240
+-> fd00:9::/48 via fd00:1::9 dev eth0 proto 240 metric 1024 onlink pref medium
+```
 
 Because the realization is `ip route` rather than a nixpkgs option, `metric` works on networkd
 here, unlike `networking.interfaces.<dev>.ipv4.routes`.
@@ -512,8 +566,14 @@ here, unlike `networking.interfaces.<dev>.ipv4.routes`.
 
 - `destination` is a CIDR or `{ network = <name|{tags}>; }`; every expanded CIDR must parse.
 - `via` is exactly one form; `via` and `nexthops` are mutually exclusive.
+- Exactly one of `ip`, `address`, and `tags` identifies a next hop.
+- `ip` must parse as an IPv4 or IPv6 host address, not a prefix; `cluster` is rejected with `ip`.
 - A selector must match exactly one address on the node; several matches is an error listing the
   candidates.
+- A literal IP written into `address` is an error that points at `ip`; a name written into `ip` is
+  an error that points at `address`.
+- A `network.routes` default route (`0.0.0.0/0` or `::/0`) while `networking.defaultGateway` or
+  `networking.defaultGateway6` is set for the same family is an error naming both mechanisms.
 - A cluster route must have a next hop and must not state `via.device`.
 - A `device` is a plain name, matches `[A-Za-z0-9_.:@-]+`, and is not validated against the
   declared providers.
@@ -548,7 +608,8 @@ default route alone does not make internet access work.
 - A route does not open a firewall, and it does not translate addresses. **A default route alone
   does not provide internet access**; that also needs NAT and reachable resolvers.
 - A route does not prove that the next hop exists or is reachable. The readiness gate only checks
-  that the next hop is on-link, not that anything answers on it.
+  that the next hop is on-link (or, when a device is stated, that the device exists), not that
+  anything answers on it.
 - A route does not make a declaration safe. It can still contradict a firewall rule, a name
   resolution path, or an operator's expectation.
 - A route does not re-resolve the device. The kernel fixes it when the route is inserted, so a

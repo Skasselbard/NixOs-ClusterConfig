@@ -652,7 +652,8 @@ changes.
    list), optional `names` (`nameType -> name -> entry`), optional `nodeData`
    (`node -> arbitrary attrset`), and optional `visibility`. The framework
    creates `{}` entries for omitted node data and rejects extra node-data keys;
-   built-in `ip` and `hostname` use `{ bind = ...; }`, and `unix` uses `{}`.
+   built-in `ip` and `hostname` use `{ bind = <normalized listener binding>; }`, and `unix`
+   uses `{}`.
 8. **Targets:** an `ip` node target is `{ node; address; name; port; }`; a
    cluster-address target omits `node`; `hostname` is `{ hostname; port; }`;
    `unix` is `{ node; path; }` per serving node; extension targets are
@@ -665,8 +666,12 @@ changes.
    `{ tags = [ ... ]; }`, and is resolved independently on every serving node.
    `ip` defaults to the selected node address for a node selector and requires a
    bind for a cluster selector; `hostname` defaults to `"any"` and accepts only
-   `"any"` or `"loopback"`; `unix` has no bind. Local target visibility
-   constrains bind per D29; mixed local and non-local targets are errors.
+   `"any"` or `"loopback"`; `unix` has no bind. Built-in resolvers normalize the
+   per-node resolved bind to `{ mode = "any" | "loopback" | "address"; ipv4 = {
+   address; } | null; ipv6 = { address; } | null; }`: `"any"` resolves to
+   `0.0.0.0`/`::`, `"loopback"` to `127.0.0.1`/`::1`, and an address selector
+   copies its configured families. Local target visibility constrains the
+   declaration source per D29; mixed local and non-local targets are errors.
 10. **Names in this phase:** resolvers return raw per-name-type data under
     `names.<nameType>.<name>`. Built-in `ip` and `hostname` produce `dns` entries
     and `unix` produces none. `managed`, the name-type registry, and
@@ -1324,6 +1329,19 @@ NAT and resolvers remain out of scope.
       rejected; a rejected `options` key names the phase that will add it.
 - [x] Run `nix flake check --no-build` and `./tests/tooling.sh`.
 
+7c — corrections found while planning Phase 8 (D12):
+
+- [x] Branch the readiness gate on whether a route states a device: a stated device gates on
+      the device existing, an omitted device gates on on-link resolvability (D63).
+- [x] Retry the readiness gate within a bounded window instead of a single probe (D64).
+- [x] Add `via.ip` for a literal next hop so a literal can carry a device, with error hints
+      pointing between `ip` and `address` (D13, D65).
+- [x] Refuse a `network.routes` default route while `networking.defaultGateway` or
+      `networking.defaultGateway6` is set for the same family (D66).
+- [x] Verify the IPv6 off-link path and drop the unverified caveat (D67).
+- [x] Add tests for each correction and re-run `nix flake check --no-build` and
+      `./tests/tooling.sh`.
+
 ### Exit criteria
 
 - `doc/Routes.md` is authoritative and reviewed, including the on-link/off-link explanation.
@@ -1343,6 +1361,9 @@ NAT and resolvers remain out of scope.
 - A single faulty route cannot remove or prevent the default route; failures are reported per
   route and the unit exits non-zero.
 - The pre-flush deletes only framework-owned routes and leaves foreign `proto` routes intact.
+- An off-link route with `via.ip` and `via.device` realizes, and the readiness gate waits for a
+  late address instead of failing.
+- A framework default route and a NixOS default gateway for the same family cannot coexist.
 - A renamed or removed route declaration is cleaned up on the next activation.
 - No value can execute a command: the unit is rendered with quoted arguments and pattern-checked
   values, proven by a test.
@@ -1464,6 +1485,31 @@ evaluation instead.
   address config stays as it is today but moves out of `vm.nix` into a separate module (for
   example `00-exampleConfigs/machines/staticInterface.nix`) that early examples add and
   later examples drop. `vm.nix` keeps only hardware, boot, SSH, and disko.
+- **D6 — Routes appear only in example 06.** Not in 01–05 or 08. The first appearance is in
+  the example that is already about replacing hand-written networking.
+- **D7 — Example 06 drops `networking.defaultGateway` and declares the default as a
+  `network.routes` route.** The NixOS gateway is kept *until* routes are introduced; example
+  06 is where they are introduced. The F1 guard makes the combination impossible to get
+  wrong, and the README shows the before/after. Depends on the F6 and F7 fixes: without the
+  retry loop, dropping the gateway leaves the node with no default route at boot.
+- **D8 — Example 06 teaches routes as a migration from hand-written NixOS config.** Step 1
+  is the NixOS form the reader already knows; the cluster form is introduced as the
+  improvement. This is the "familiar to a normal NixOS user" requirement.
+- **D9 — No `node-exporter` service is built in this phase.** F4: it does not exist, and
+  building it is a framework change, not an example edit. Example 05 teaches endpoints with
+  a small inline service module in the example.
+- **D10 — Example 08 is not changed to teach routes.** F5: its VMs are behind user-mode NAT
+  with no routed prefix. Routes do not serve a purpose there. If 08 later gains a tap or
+  bridge interface, a route would fit.
+- **D11 — Examples 01–05 keep `networking.defaultGateway`.** Only example 06 replaces it.
+- **D12 — The F6/F7/F8 fixes are Phase 7 corrections, done first.** They are framework bugs
+  found while planning Phase 8, not example edits. They are recorded here because example 06
+  depends on them.
+- **D13 — A literal next hop is the `ip` field on the `via` attrset.** The bare string form
+  stays as shorthand for it. `address` keeps its meaning as an address entry name, consistent
+  with `bind`. `ip` was chosen over `literal`, `addressName`, and `named`; the namespace
+  overlap with `network.addresses.ip` is handled in the docs and error hints. See
+  [D65](Decisions.md#d65-a-literal-next-hop-is-the-ip-field-on-via).
 
 ### Blocking findings
 
@@ -1483,6 +1529,21 @@ evaluation instead.
    deferred to Phase 9 and is not re-tested; do not force its toplevel.
 7. **Per-example validation command must be defined.** `nix flake check` cannot be used per
    example; use a `nixosConfigurations` toplevel evaluation instead.
+8. **A route-unit default silently takes over a NixOS default gateway.** `ip route replace`
+   matches on destination and metric, not on `proto`, so a framework default route replaces
+   `networking.defaultGateway` without warning. Verified in a network namespace. → D66; fixed
+   by a node assertion refusing a `network.routes` default while the NixOS gateway is set for
+   the same family.
+9. **The readiness gate rejected every valid off-link route.** The gate applied the on-link
+   test to routes that state a device, which is exactly the documented off-link form. → D63;
+   fixed by branching the gate on whether a device is stated.
+10. **The readiness gate had no retry loop.** The docs promised a bounded window; the code did
+    one `ip route get`. The route unit does not order against the per-interface address units,
+    so it can run before the address exists. Masked by `networking.defaultGateway` today, and
+    a boot-time outage the moment example 06 drops it. → D64; fixed with a bounded retry loop.
+11. **The documented off-link `via` form was not expressible.** `via = { address = "203.0.113.9";
+    device = "eth1"; }` throws because `address` is an entry-name selector, and there was no
+    literal form that could carry a device. → D13, D65; fixed by adding `via.ip`.
 
 ### Feature inventory
 
@@ -1499,7 +1560,7 @@ Recorded matrix of implemented features and example coverage:
 | endpoints/targets/binds/dependencies/visibility | none | yes | new example 05 |
 | names/aliases/unmanaged hostname/name providers | none | yes | new examples 05/06 |
 | DNS/hosts provisioning | 01–04, 08 (configured, emits nothing) | yes | broken claim |
-| routes / gateways / cluster networks | none | none | Phase 7, then example 06 |
+| routes / gateways / cluster networks | none | yes | example 06 (D6) |
 | keepalived/VIP | 07 (legacy `virtualIps`) | yes | new example 06 |
 | Kubernetes | 07 (legacy, no README) | yes | Phase 9 |
 | VMs | 08 | yes | — |
@@ -1567,6 +1628,37 @@ Teach in that order. `destination = "10.50.0.0/16"` comes before
 place. If it turns out to be needed on every route, that is a finding to report, not something
 to write around.
 
+The route progression inside example 06, in order (D8):
+
+1. **Start from what a NixOS user knows.** Show the existing `networking.defaultGateway` and a
+   `networking.interfaces.eth0.ipv4.routes` entry, and say plainly: this still works, and it
+   is what you would write without ClusterConfig.
+2. **Show the limitation.** The hand-written route names a kernel device and a literal next
+   hop. It cannot follow an address that moves, and it cannot be declared once for the
+   cluster.
+3. **Introduce `network.routes` with a literal next hop.** The smallest possible step: the
+   same route, expressed in the cluster model. Nothing else changes. Use the bare string
+   shorthand (`via = "192.168.122.1";`) first, then `via = { ip = "..."; device = "..."; };`
+   when the device has to be stated.
+4. **Replace the literal with a named address.** `via = { address = "gateway"; };` — the
+   route now follows the address.
+5. **Add a tag selector.** `via = { tags = [ "storage-gw" ]; };` — loose coupling.
+6. **Add a cluster route.** Declared once, inherited by the nodes whose selector resolves.
+7. **Add a named cluster network.** `destination = { network = "storage"; };` as the
+   improvement over repeating a CIDR.
+8. **Show `via.device` only where it earns its place** — the off-link gateway, written as
+   `via = { ip = "203.0.113.9"; device = "eth1"; };` — and a link-scope route labelled as
+   local reachability, not a gateway.
+
+Example 06 drops `networking.defaultGateway` and declares the default as a `network.routes`
+route (D7). The README shows the before/after, and the F1 guard (D66) makes the combination
+impossible to get wrong.
+
+Explicitly **not** in example 06:
+
+- `nexthops` load sharing, unless the example has two real uplinks. It does not.
+- `table` / policy routing: deferred by D55.
+
 These examples should reuse the existing static-IP VM setup and not introduce a new
 infrastructure requirement.
 
@@ -1586,22 +1678,26 @@ Each active example must:
 
 ### Tasks
 
-- [ ] Complete the feature-to-example inventory.
-- [ ] Add the built-in `node-exporter` service (`src/services/node-exporter/`, a
-      `clusterConfigModules.node-exporter` entry in `flake.nix`, and a focused
-      `tests/eval.nix` fixture).
-- [ ] Extract the static interface module (D5) and update `00-exampleConfigs/default.nix`.
-- [ ] Fix the shared prerequisites: the 04→05 dead link, the example 01 DNS comment, and
+- [x] Complete the feature-to-example inventory.
+- [x] Fix the Phase 7 route bugs found while planning (D12): the readiness gate branches on
+      a stated device (D63), the gate retries within a bounded window (D64), a literal next
+      hop is `via.ip` (D13, D65), and a framework default route may not coexist with a NixOS
+      default gateway (D66).
+- [x] Extract the static interface module (D5) and update `00-exampleConfigs/default.nix`.
+- [x] Fix the shared prerequisites: the 04→05 dead link, the example 01 DNS claim (F3), and
       the `Readme.md` module table.
-- [ ] Update `examples/readme.md` with the progression, archived Vault status, and
+- [x] Update `examples/readme.md` with the progression, archived Vault status, and
       active example links.
-- [ ] Update examples 01, 02, 03, 04, and 08 one at a time.
-- [ ] Add active example 05 for service endpoints and names.
-- [ ] Add active example 06 for addresses, providers, HA, and routes.
-- [ ] Add a README for example 07 and mark its Kubernetes/address migration as
+- [x] Update examples 01, 02, 03, 04, and 08 one at a time, keeping
+      `networking.defaultGateway` (D11).
+- [x] Add active example 05 for service endpoints and names, using an inline service module
+      rather than a built-in `node-exporter` (D9).
+- [x] Add active example 06 for addresses, providers, HA, and routes, following the
+      eight-step progression and dropping the NixOS gateway (D6, D7, D8).
+- [x] Add a README for example 07 and mark its Kubernetes/address migration as
       deferred to Phase 9.
-- [ ] Validate each active example independently.
-- [ ] Stop after the first implementation pass and report for directional review
+- [x] Validate each active example independently.
+- [x] Stop after the first implementation pass and report for directional review
       before testing.
 
 ### Exit criteria
@@ -1612,6 +1708,10 @@ Each active example must:
 - Archived Vault examples are not presented as active examples.
 - Each active example evaluates with the current tree.
 - No active example uses removed APIs.
+- Example 06 realizes the routes it declares and does not set
+  `networking.defaultGateway`.
+- No active example declares both a framework default route and a NixOS default gateway.
+- `tests/examples.sh` validates the active examples.
 
 ## Gate — Pre-Kubernetes certificate-generation review
 

@@ -37,4 +37,14 @@ It builds `clusterConfig`, checks package index/completion/tree/show output
 against `examples/01-simpleCluster`, verifies the `clcli` symlink and `nix run`
 alias, and confirms that the caller's working directory is unchanged.
 
-Live integration tests are separate: `examples/01-simpleCluster/test.sh` and `examples/04-secretDeployment/test.sh` require deployed VMs. The secret example's `test-helpers.sh` modifies example secret state; read its documentation before running it.
+The example validation test is separate:
+
+```sh
+./tests/examples.sh
+```
+
+It evaluates every active example to a `drvPath`, asserts that example 06
+realizes the routes it declares, and asserts that no active example declares
+both a framework default route and a NixOS default gateway.
+
+Live integration tests are separate: `examples/01-simpleCluster/test.sh`, `examples/05-serviceEndpoints/test.sh`, `examples/06-addressesAndRoutes/test.sh`, and `examples/04-secretDeployment/test.sh` require deployed VMs. The secret example's `test-helpers.sh` modifies example secret state; read its documentation before running it.

@@ -45,6 +45,38 @@ let
 
   optionValuePattern = "[A-Za-z0-9_.:/@%+-]*";
 
+  # Cheap syntactic test used only for error hints.
+  looksLikeIp = value: builtins.match "^[0-9.]+$" value != null || lib.hasInfix ":" value;
+
+  # A literal next hop must be a host address, not a prefix. `cidr.parse`
+  # requires a prefix length, so validate by parsing with a full-width prefix
+  # and rejecting anything that already carries a `/`.
+  parseHostAddress =
+    { value, routeName, scopeLabel }:
+    let
+      family = if lib.hasInfix ":" value then "ipv6" else "ipv4";
+      width = if family == "ipv6" then 128 else 32;
+      # `cidr.parse` returns a lazy attrset, so force the bits to make the
+      # parse error observable to `tryEval`.
+      parsed = builtins.tryEval (
+        let
+          result = cidr.parse "${value}/${toString width}";
+        in
+        builtins.deepSeq result.bits result
+      );
+    in
+    if lib.hasInfix "/" value then
+      throw "clusterConfig: route '${routeName}' in ${scopeLabel} has next hop ip '${value}', which is a prefix. A next hop is a single host address; use `destination` for a prefix"
+    else if !parsed.success then
+      throw "clusterConfig: route '${routeName}' in ${scopeLabel} has next hop ip '${value}', which is not a valid IPv4 or IPv6 address${
+        # A name written into `ip` is the mirror mistake.
+        if builtins.match "^[A-Za-z_][A-Za-z0-9_.-]*$" value != null then
+          "; if '${value}' is an address entry name, use `address = \"${value}\";`"
+        else ""
+      }"
+    else
+      family;
+
   # A route is a plain string or an attrset. Normalise to an attrset so the
   # resolver has one shape to work with.
   asAttrs = value: if builtins.isAttrs value then value else { };
@@ -96,35 +128,45 @@ let
   # ---------------------------------------------------------------------------
   # next hops
 
-  # Resolve one selector against a resolved address view. Returns the matching
-  # entries as { name, provider, input, family, address, prefixLength }.
-  #
-  # `addresses` is the resolved `network.addresses.ip` view of one scope.
+  # Flatten resolved address views into searchable entries. Each view is one
+  # resolved `network.addresses.ip` scope. An entry carries tags directly so a
+  # selector can search several scopes without name collisions overwriting data.
+  addressEntries =
+    views:
+    lists.flatten (
+      lists.concatMap (
+        addresses:
+        attrsets.mapAttrsToList (
+          name: entry:
+          let
+            families = lists.filter (family: (entry.${family} or null) != null) [
+              "ipv4"
+              "ipv6"
+            ];
+          in
+          map (family: {
+            inherit name family;
+            inherit (entry) provider input;
+            inherit (entry.${family}) address prefixLength;
+            tags = entry.tags or [ ];
+          }) families
+        ) addresses
+      ) views
+    );
+
+  # Resolve one selector against resolved address views. Returns matching
+  # entries as { name, provider, input, family, address, prefixLength, tags }.
   # Non-throwing matcher. Returns the matching entries; an empty list means the
   # selector matched nothing, which is inert at cluster scope (D43).
   matchAddresses =
-    { addresses, selector }:
+    { addressViews, selector }:
     let
       wantedName = selector.address or null;
       wantedTags = selector.tags or [ ];
-      entries = attrsets.mapAttrsToList (
-        name: entry:
-        let
-          families = lists.filter (family: (entry.${family} or null) != null) [
-            "ipv4"
-            "ipv6"
-          ];
-        in
-        map (family: {
-          inherit name family;
-          inherit (entry) provider input;
-          inherit (entry.${family}) address prefixLength;
-        }) families
-      ) addresses;
-      flat = lists.concatMap (value: value) entries;
+      flat = addressEntries addressViews;
       byName = builtins.filter (entry: entry.name == wantedName) flat;
       byTags = builtins.filter (
-        entry: lists.all (tag: builtins.elem tag (addresses.${entry.name}.tags or [ ])) wantedTags
+        entry: lists.all (tag: builtins.elem tag entry.tags) wantedTags
       ) flat;
       candidates = if wantedName != null then byName else byTags;
     in
@@ -132,26 +174,12 @@ let
 
   # Throwing wrapper used where a match is required.
   selectAddresses =
-    { addresses, selector, routeName, scopeLabel }:
+    { addressViews, selector, routeName, scopeLabel }:
     let
-      candidates = matchAddresses { inherit addresses selector; };
+      candidates = matchAddresses { inherit addressViews selector; };
       wantedName = selector.address or null;
       wantedTags = selector.tags or [ ];
-      entries = attrsets.mapAttrsToList (
-        name: entry:
-        let
-          families = lists.filter (family: (entry.${family} or null) != null) [
-            "ipv4"
-            "ipv6"
-          ];
-        in
-        map (family: {
-          inherit name family;
-          inherit (entry) provider input;
-          inherit (entry.${family}) address prefixLength;
-        }) families
-      ) addresses;
-      flat = lists.concatMap (value: value) entries;
+      flat = addressEntries addressViews;
       describe =
         entry:
         "${entry.name} (${entry.provider}${if entry.input == null then "" else ".${entry.input}"}, ${entry.family} ${entry.address})";
@@ -163,6 +191,11 @@ let
         if wantedName != null then " named '${wantedName}'" else ""
       }${
         if wantedTags == [ ] then "" else " tagged ${lib.concatStringsSep "+" wantedTags}"
+      }${
+        # A literal IP written into `address` is the most common mistake.
+        if wantedName != null && looksLikeIp wantedName then
+          ". '${wantedName}' looks like an IP address; use `ip = \"${wantedName}\";` for a literal next hop"
+        else ""
       }. Available addresses: ${
         if flat == [ ] then "none" else lib.concatStringsSep ", " (map describe flat)
       }"
@@ -182,7 +215,8 @@ let
       routeName,
       scopeLabel,
       ownAddresses,
-      clusterAddresses,
+      ownClusterAddresses,
+      clusterAddressViewsFor,
       ownCluster,
     }:
     let
@@ -195,32 +229,55 @@ let
           declared = selector.cluster or null;
         in
         if declared == null then ownCluster else declared;
-      addresses =
+      # A next hop can be a node address or a cluster-scope address. The node
+      # view and the current cluster's shared view are both eligible; a foreign
+      # cluster's shared and node views are eligible for cross-cluster hops.
+      addressViews =
         if clusterName == ownCluster then
-          ownAddresses
+          [ ownAddresses ownClusterAddresses ]
         else
-          clusterAddresses clusterName;
-      # A literal next hop is a plain string. Its family comes from the address
-      # itself, and the kernel resolves the device.
-      literal =
+          clusterAddressViewsFor clusterName;
+      # Exactly one of `ip`, `address`, `tags` identifies the next hop. A
+      # literal has no cluster to resolve in, so `cluster` is rejected with it.
+      declaredIp = selector.ip or null;
+      declaredAddress = selector.address or null;
+      declaredTags = selector.tags or [ ];
+      declaredCluster = selector.cluster or null;
+      selectorCount =
+        (if declaredIp == null then 0 else 1)
+        + (if declaredAddress == null then 0 else 1)
+        + (if declaredTags == [ ] then 0 else 1);
+      # A literal next hop is either a plain string (shorthand) or the `ip`
+      # field. Its family comes from the address itself, and the kernel
+      # resolves the device unless one is stated.
+      literalValue =
         if builtins.isString entry then
-          let
-            family = if lib.hasInfix ":" entry then "ipv6" else "ipv4";
-          in
-          {
-            address = entry;
-            inherit family;
-          }
+          entry
         else
-          null;
+          declaredIp;
+      literal =
+        if literalValue == null then
+          null
+        else
+          {
+            address = literalValue;
+            family = parseHostAddress {
+              value = literalValue;
+              inherit routeName scopeLabel;
+            };
+          };
       # A link-scope route states a device and no next hop (D50).
-      linkScope = literal == null && device != null && (selector.address or null) == null && (selector.tags or [ ]) == [ ];
+      linkScope =
+        literal == null
+        && device != null
+        && (selector.address or null) == null
+        && (selector.tags or [ ]) == [ ];
       selected =
         if literal != null || linkScope then
           [ ]
         else
           selectAddresses {
-            inherit addresses routeName scopeLabel;
+            inherit addressViews routeName scopeLabel;
             selector = selector;
           };
       chosen =
@@ -256,11 +313,16 @@ let
           && cidr.contains (cidr.parse "${prefix.address}/${toString prefix.prefixLength}") chosen.family chosen.address
         ) devicePrefixesFlat;
     in
-    {
-      inherit (chosen) address family;
-      inherit device;
-      onlink = device != null && !onLink;
-    };
+    if selectorCount > 1 then
+      throw "clusterConfig: route '${routeName}' in ${scopeLabel} sets more than one of `ip`, `address`, and `tags` on one next hop; they are alternatives"
+    else if declaredIp != null && declaredCluster != null then
+      throw "clusterConfig: route '${routeName}' in ${scopeLabel} sets `cluster` together with `ip`. A literal next hop has no cluster to resolve in; use `address` to reference a named address in another cluster"
+    else
+      {
+        inherit (chosen) address family;
+        inherit device;
+        onlink = device != null && !onLink;
+      };
 
   # ---------------------------------------------------------------------------
   # guards
@@ -312,7 +374,8 @@ let
       declaration,
       scopeLabel,
       ownAddresses,
-      clusterAddresses,
+      ownClusterAddresses,
+      clusterAddressViewsFor,
       ownCluster,
       networks,
     }:
@@ -328,7 +391,15 @@ let
       resolvedNexthops = map (
         entry:
         resolveNextHop {
-          inherit entry routeName scopeLabel ownAddresses clusterAddresses ownCluster;
+          inherit
+            entry
+            routeName
+            scopeLabel
+            ownAddresses
+            ownClusterAddresses
+            clusterAddressViewsFor
+            ownCluster
+            ;
         }
       ) nexthopEntries;
       metric = declaration.metric or null;

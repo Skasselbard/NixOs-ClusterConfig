@@ -4,7 +4,7 @@
     # Import nixpkgs - the NixOS package collection.
     # This defines the base set of packages and NixOS modules available.
     # Use the same major version across all inputs to avoid compatibility issues.
-    nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
 
     # Import the ClusterConfig flake.
     # This is the framework that turns your cluster definition into
@@ -55,6 +55,7 @@
       configurations = (import ../00-exampleConfigs) { inherit pkgs; };
       secrets = configurations.secrets;
       machines = configurations.machines;
+      staticInterfaces = configurations.staticInterfaces;
 
     in
     let
@@ -159,8 +160,34 @@
                   # (networking, partitions, packages, etc.).
                   nixosModules = [
                     machines.vm0 # Machine-specific config from ../00-exampleConfigs/
+                    staticInterfaces.vm0
                     inputs.disko.nixosModules.default # Required when using disko partitioning
                   ];
+
+                  # --- Network declarations ---
+                  #
+                  # The DNS service publishes names for addresses the cluster
+                  # knows about. It does NOT read `networking.interfaces`; it
+                  # reads the cluster's address view. So without an address
+                  # declaration here, `simple-dns` publishes nothing and
+                  # `ping vm0` fails — even though the address is configured.
+                  #
+                  # `inference` is the bridge: it reads the address that plain
+                  # NixOS configuration already put on eth0, so nothing is
+                  # duplicated. It does not configure anything.
+                  network = {
+                    inference.eth0.addresses.primary = {
+                      # `cidr` narrows which address on eth0 to infer. The
+                      # provider must find exactly one address inside it; zero
+                      # or several is an error. It also picks the family, so
+                      # `family` can be omitted. Without `cidr` every address
+                      # on the interface is a candidate.
+                      cidr = "192.168.122.0/24";
+                    };
+                    # The node name publishes the FQDN (vm0.example.com).
+                    # Add the short name so it can also be reached with `vm0` too.
+                    name.dns.aliases = [ "vm0" ];
+                  };
 
                   deployment = {
 
@@ -192,8 +219,18 @@
                     inherit system;
                     nixosModules = [
                       machines.vm1
+                      staticInterfaces.vm1
                       inputs.disko.nixosModules.default
                     ];
+
+                    # Same declarations as vm0: infer the address on eth0 so
+                    # the DNS service has something to publish.
+                    network = {
+                      inference.eth0.addresses.primary = {
+                        cidr = "192.168.122.0/24";
+                      };
+                      name.dns.aliases = [ "vm1" ];
+                    };
 
                     deployment = {
                       targetHost = ip;
@@ -206,8 +243,18 @@
                   inherit system;
                   nixosModules = [
                     machines.vm2
+                    staticInterfaces.vm2
                     inputs.disko.nixosModules.default
                   ];
+
+                  # Same declarations as vm0: infer the address on eth0 so
+                  # the DNS service has something to publish.
+                  network = {
+                    inference.eth0.addresses.primary = {
+                      cidr = "192.168.122.0/24";
+                    };
+                    name.dns.aliases = [ "vm2" ];
+                  };
 
                   deployment = {
                     targetHost = "192.168.122.202";

@@ -188,48 +188,58 @@ evaluated-store/working-tree check.
 
 This is the complete setup order from a clean checkout. The example intentionally
 checks in its keys and encrypted sops files, so a fresh checkout is already
-bootstrapped. Reset it before deploying, and only regenerate keys when creating a
-new secret root.
+populated. Step 1 lets you either restore that committed example or reset to an
+empty root that behaves like a brand-new secret root. Steps marked “fresh root
+only” apply only to the fresh reset or new-root path.
 
 ### 1. Reset the example
 
-Start from the committed example state and remove local generated files:
+Choose the reset mode for what you want to test:
 
 ```bash
+# Restore the committed example fixtures (keys, sops files, KeePass entry):
 bash ./cleanupSecrets.sh --all
+
+# Or simulate an uninitialized secret root (no keys, marker, .sops.yaml or values):
+bash ./cleanupSecrets.sh --fresh --all
 ```
 
-This restores the tracked sops files, test keys and KeePass database from `HEAD`,
-then removes untracked and ignored build outputs. See
-[Reset the example](#reset-the-example) for details.
+Use `--yes` to skip the confirmation prompt. `--fresh` keeps `Passwords.kdbx`,
+`keepass.pass` and the SSH test keys, but removes the generated age keys, root
+marker, `.sops.yaml`, generated sops files and the generated vm1 KeePass entry.
+See [Reset the example](#reset-the-example) for both modes.
 
 ### 2. Initialize the secret root
 
-Ensure the root marker and any missing placeholder sops files exist:
-
 ```bash
+mkdir -p secrets
+touch secrets/.gitkeep
+git add secrets/.gitkeep
 nix run .#example.secrets.secretsInitRoot
 git add secrets/.secret-service-root
 ```
 
-The command is safe to repeat. `--force` is only for replacing the root marker.
+`secrets/.gitkeep` makes the empty `sopsRoot` directory visible to the Nix
+flake source before `secretsInitRoot` runs; a directory with no tracked files is
+not included in a Git flake. The example already tracks `.gitkeep`; creating it
+is only necessary in a brand-new repository. The command is safe to repeat.
+`--force` is only for replacing the root marker.
 
-### 3. Generate initial keys (new secret roots only)
+### 3. Generate initial keys (fresh roots only)
 
-A brand-new secret root with no encrypted values can generate all managed keys:
+Skip this step when using the default restore mode: those keys already exist and
+match the encrypted fixtures. Run it after `cleanupSecrets.sh --fresh` or when
+creating a new secret root:
 
 ```bash
 nix run .#example.secrets.secretsKeyGenerateAll
 ```
 
-Skip this step for the checked-in example: its keys already exist and match the
-encrypted fixtures. Do not run `secretsKeyGenerateAll --force` against the
-example. Replacing every key holder at once leaves no current identity that can
-decrypt and re-wrap the existing sops files.
-
-For a new root, run this before adding secret values. To replace one machine key
-later, use `<machine>.secretsKeyGenerate -- --force`, then run
-`secretsSyncKeyHolders`; the admin key remains available to re-wrap the files.
+The command refuses to generate all keys when managed sops files already contain
+encrypted data, because replacing every key holder at once leaves no identity
+able to decrypt and re-wrap the existing files. To replace one machine key later,
+use `<machine>.secretsKeyGenerate -- --force`, then run `secretsSyncKeyHolders`;
+the admin key remains available to re-wrap the files.
 
 ### 4. Regenerate recipients and re-wrap files
 
@@ -238,13 +248,50 @@ nix run .#example.secrets.secretsSyncKeyHolders
 ```
 
 This derives public keys, writes `secrets/.sops.yaml`, runs `sops updatekeys`,
-and rotates data keys only when recipients changed. Review and commit any changed
-sops files and `.sops.yaml`.
+and rotates data keys only when recipients changed. Empty placeholder files are
+skipped and reported; populate them in the next step. Review and commit any
+changed sops files and `.sops.yaml`.
 
-### 5. Install host keys
+### 5. Populate secret values (fresh roots only)
+
+Skip this step when using the default restore mode: the committed fixtures
+already contain values. After `cleanupSecrets.sh --fresh` or in a brand-new root,
+the sops files are empty placeholders. Set every declared secret before
+deployment:
 
 ```bash
-./installKeys.sh
+printf '%s\n' 'example-cluster-password' \
+  | nix run .#example.secrets.secretSet -- --key cluster/clusterPassword
+
+printf '%s\n' 'example-monitoring-token' \
+  | nix run .#example.secrets.secretSet -- --key monitoring/token
+
+printf '%s\n' 'example-custom-password' \
+  | nix run .#example.secrets.secretSet -- --key custom/customPassword
+
+printf '%s\n' 'example-vm0-test-secret' \
+  | nix run .#example.vm0.secretSet -- --key testService/testSecret
+
+printf '%s\n' 'example-vm0-admin-secret' \
+  | nix run .#example.vm0.secretSet -- --key admin/adminSecret
+
+printf '%s\n' 'example-vm1-test-password' \
+  | nix run .#example.vm1.secretSet -- --key admin/testPassword
+```
+
+`secretsInitRoot` only creates empty placeholder files; neither key generation
+nor `secretsSyncKeyHolders` invents secret values. The sops-nix build-time check
+requires every declared key to exist in the encrypted file, so deployment fails
+on an empty file with `the key '...' cannot be found`. `secretsCheck` also
+rejects empty placeholders.
+
+`secrets/example/machines/vm2.yaml` remains an empty placeholder because vm2 has
+no machine-scoped secrets; that is expected.
+
+### 6. Install host keys
+
+```bash
+bash ./installKeys.sh
 ```
 
 Or install each key individually:
@@ -258,7 +305,7 @@ nix run .#example.vm2.secretsInstallKey
 `secretsInstallKey` installs or repairs the age identity from
 `deployment.secrets.keySource`; it does not deploy the system.
 
-### 6. Verify each machine
+### 7. Pre-deployment check
 
 ```bash
 nix run .#example.vm0.secretsCheck
@@ -266,15 +313,24 @@ nix run .#example.vm1.secretsCheck
 nix run .#example.vm2.secretsCheck
 ```
 
-`secretsCheck` is read-only. It verifies the installed target key, expected key
-holders, declared secrets and templates before deployment.
+`secretsCheck` is a read-only pre-deployment preflight. It verifies the installed
+target key, expected key holders, and that every declared key exists and decrypts
+from its sops file. It does not inspect `/run/secrets` or rendered templates on
+the target; those are checked after deployment by `test.sh` and the manual checks
+below.
+
+If a sops file is still an empty placeholder, the check now reports that
+explicitly. Populate it with `secretSet` or `secretEdit` before deploying.
 
 ## Deployment
+
+The deployment build validates that every declared key exists in the encrypted
+sops files. Make sure fresh-root values were populated in step 5.
 
 Deploy the three machines:
 
 ```bash
-./deploy.sh
+bash ./deploy.sh
 ```
 
 Or run the individual commands:
@@ -368,23 +424,33 @@ review `git diff` afterward.
 
 Cleanup and resetting are example-only operations, not part of the normal secret
 workflow. Run this before starting a new review so manual experiments do not
-carry over:
+carry over.
+
+To restore the committed example fixtures, age keys, KeePass database and test
+key material from `HEAD`:
 
 ```bash
 bash ./cleanupSecrets.sh
 ```
 
-This restores tracked sops files, age keys, the KeePass database and test key
-material from `HEAD`, and removes untracked generated files under the example
-secret roots. To also remove ignored build outputs such as `result`, `build` and
-`.direnv`:
+To simulate an uninitialized secret root for testing the fresh-root setup path:
 
 ```bash
-bash ./cleanupSecrets.sh --all
+bash ./cleanupSecrets.sh --fresh --all
 ```
 
-The script is intentionally local to this example and is not exposed as a
-service package.
+Fresh mode removes generated age keys, the root marker, `.sops.yaml`, generated
+sops files and the generated vm1 KeePass entry `clusterConfig/example/machines/vm1`.
+It keeps `Passwords.kdbx`, `keepass.pass`, the SSH test keys and
+`secrets/.gitkeep` (the tracked directory placeholder). The script uses
+`keepassxc-cli` when available and falls back to
+`nix shell --inputs-from . nixpkgs#keepassxc` otherwise.
+
+Add `--all` to either mode to remove ignored build outputs such as `result`,
+`build` and `.direnv`, and `--yes` to skip the confirmation prompt. After
+a fresh-root test, run the default `cleanupSecrets.sh --all` to restore the
+committed example fixtures. The script is intentionally local to this example
+and is not exposed as a service package.
 
 ## Changing Secrets
 
@@ -464,8 +530,9 @@ The public key is derived from the resulting private key and written to
 `secrets/.sops.yaml` by `secretsSyncKeyHolders`. Do not add public keys to the
 cluster configuration. `secretsAdminKeyGenerate` replaces the recovery identity
 for every generated rule, and `secretsKeyGenerateAll --force` replaces every
-managed key, including the admin key. Treat the latter as a bootstrap or
-recovery operation, not a routine command.
+managed key, including the admin key. The all-keys command refuses when managed
+sops files already contain encrypted data; use it only for a fresh/empty root.
+Treat it as a bootstrap operation, not a routine command.
 
 Do not hand-edit `secrets/.sops.yaml`; `secretsSyncKeyHolders` regenerates it.
 Commit it together with the updated sops files. See
@@ -475,8 +542,8 @@ for the full operation reference.
 
 ## What's Next
 
-- [Example 05: Vault Raft Cluster](../05-vault-raftCluster/readme.md) — run a
-  highly available Vault cluster.
+- [Example 05: Service Endpoints and Names](../05-serviceEndpoints/readme.md) — declare
+  service endpoints and let the cluster publish their names.
 - Continue with the service documentation below when adapting this example to
   real key sources and deployment targets.
 

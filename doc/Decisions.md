@@ -1412,6 +1412,8 @@ blackhole/unreachable/prohibit families.
 
 ## D62: IPv6 is unverified until the off-link path is proven
 
+> Superseded by [D67](#d67-ipv6-off-link-is-verified).
+
 **Decision:** IPv6 support is documented as unverified. The realization selects the family from the
 parsed destination (`ip route` versus `ip -6 route`), and the off-link `via.device` plus derived
 `onlink` path must be verified for IPv6 before it is claimed.
@@ -1431,3 +1433,184 @@ parsed destination (`ip route` versus `ip -6 route`), and the off-link `via.devi
 - The family is selected explicitly from the destination.
 - IPv6 is marked unverified in the backend table until a probe proves the off-link path.
 - See [Routes](Routes.md#backends).
+
+## D63: The readiness gate branches on whether a route states a device
+
+**Decision:** a route that states a device is gated on the device existing (`ip link show dev`),
+not on on-link resolvability. A route that omits a device is gated on on-link resolvability.
+
+**Context:** the first implementation applied the on-link test to every route. `via.device` plus
+derived `onlink` is the documented way to express an off-link next hop, so the gate rejected the
+one form the model exists to express.
+
+**Reasoning:**
+
+- Verified in a network namespace: with a default route present, `ip route get 203.0.113.9`
+  reports ` via 192.168.122.1`, the gate saw ` via ` and set `failed=1`, and the route was never
+  applied — while `ip route replace 10.9.0.0/16 dev d0 via 203.0.113.9 onlink proto 240` applied
+  fine.
+- A stated device means the next hop is *meant* to be off-link, so on-link resolvability is the
+  wrong question. The right question is whether the device exists yet.
+- Verified: `ip link show dev d0` succeeds for a present device and fails for a missing one.
+
+**Consequences:**
+
+- The off-link feature is usable again.
+- A route gated out now sets `failed=1`, so the unit reports the failure instead of exiting 0.
+- See [Routes](Routes.md#a-faulty-route-must-not-take-the-default-route-with-it).
+
+## D64: The readiness gate retries within a bounded window
+
+**Decision:** the gate retries a bounded number of times (50 attempts, 0.2 s apart) before
+reporting a next hop as unreachable. An off-link result fails immediately rather than retrying.
+
+**Context:** `Routes.md` and D57 promised a bounded window, but the implementation did one
+`ip route get` with no retry. The route unit is ordered before `network.target` and does not order
+against the per-interface address units, so it can run before the address exists.
+
+**Reasoning:**
+
+- Verified ordering in the built system: `clusterconfig-routes` has `after = [ network-pre.target ]`
+  and `wantedBy = [ network.target ]`; `network-addresses-eth0` has
+  `after = [ network-pre.target sys-subsystem-net-devices-eth0.device ]`. The route unit does not
+  order against the address unit.
+- Verified in a network namespace: with no address configured, `ip route get 192.168.122.1` returns
+  `Network is unreachable`, the gate saw no ` via ` and passed, and the apply failed with
+  `Nexthop has invalid gateway`. The route was never installed.
+- With `networking.defaultGateway` present this is masked, because NixOS installs the gateway
+  during address configuration. It becomes a boot-time outage the moment a node relies on the
+  route unit for its default route.
+- Verified: a loop that retries while `ip route get` fails, fails immediately on ` via `, and
+  succeeds on a device-only result converges when the address arrives late.
+
+**Consequences:**
+
+- A node can rely on the route unit for its default route.
+- A next hop that never becomes reachable is reported as unreachable, not as a configuration
+  error.
+- See [Routes](Routes.md#a-faulty-route-must-not-take-the-default-route-with-it).
+
+## D65: A literal next hop is the `ip` field on `via`
+
+**Decision:** a literal next-hop address is written as `via = { ip = "<address>"; };`. The bare
+string `via = "<address>";` stays as shorthand for it. `address` keeps its meaning as an address
+entry name under `network.addresses.ip`.
+
+**Context:** the documented off-link example was
+`via = { address = "203.0.113.9"; device = "eth1"; };`, which throws because `address` is a name
+selector. There was no way to write "literal IP + device", and the off-link next hop is the one
+case that needs a device.
+
+**Reasoning:**
+
+- The framework's `bind = { address = "primary"; }` means a name reference, so `address` cannot
+  also mean a literal.
+- NixOS `networking.defaultGateway = { address = "131.211.84.1"; interface = "enp3s0"; }` means a
+  literal, which is the familiar form for a NixOS user. The two precedents conflict; one meaning
+  had to win.
+- `ip` reads like the command it produces (`ip route ... via 203.0.113.9 dev eth1`).
+- Alternatives considered: `literal` (keeps `address` = name, but a programmer's word),
+  `addressName` (flips the meaning, breaks `bind`), `named`/`literal`/`tags` (cleanest symmetry,
+  breaks `bind`). Rejected: `gateway`, `nexthop`, `static`, `host`, `target`, and implicit
+  disambiguation.
+- The namespace overlap with `network.addresses.ip` is handled in the docs and in error hints.
+
+**Consequences:**
+
+- Exactly one of `ip`, `address`, and `tags` identifies a next hop.
+- `ip` must parse as a host address, not a prefix; `cluster` is rejected with `ip`.
+- A literal IP written into `address` errors with a hint pointing at `ip`; a name written into `ip`
+  errors with a hint pointing at `address`.
+- `nexthops` entries accept the same forms.
+- See [Routes](Routes.md#the-device-belongs-to-the-next-hop).
+
+## D66: A framework default route may not coexist with a NixOS default gateway
+
+**Decision:** a `network.routes` route whose destination is `0.0.0.0/0` or `::/0` while
+`networking.defaultGateway` or `networking.defaultGateway6` is set for the same family fails an
+assertion naming both mechanisms.
+
+**Context:** `ip route replace` matches on destination and metric, not on `proto`, so a framework
+default route silently replaces a NixOS `networking.defaultGateway`.
+
+**Reasoning:**
+
+- Verified in a network namespace: the NixOS-managed default (`proto static`) is gone after the
+  route unit runs `replace`, and a framework route with a different gateway silently moves
+  traffic.
+- The scoped pre-flush does not help: it removes only `proto 240`, and the takeover happens in the
+  `replace`.
+- Refusing the combination is strictly safer than the status quo, where the route silently wins.
+
+**Consequences:**
+
+- Keep one mechanism per destination: remove the NixOS gateway, or declare a non-default route.
+- The guard runs as a node assertion so it can read the NixOS gateway options; reading them does
+  not recurse because the route module writes only `systemd.services`.
+- See [Routes](Routes.md#a-framework-default-route-must-not-silently-replace-a-nixos-gateway).
+
+## D67: IPv6 off-link is verified
+
+**Decision:** IPv6 is no longer documented as unverified. The off-link `via.device` plus derived
+`onlink` path is verified for IPv6.
+
+**Context:** D62 marked IPv6 unverified because the off-link probe failed.
+
+**Reasoning:**
+
+- Verified in an unprivileged network namespace:
+  `ip -6 route replace fd00:9::/48 dev eth0 via fd00:1::9 onlink proto 240` installs
+  `fd00:9::/48 via fd00:1::9 dev eth0 proto 240 metric 1024 onlink pref medium`.
+- The earlier probe failed because the device carried a different prefix, not because the
+  derivation rule was wrong.
+
+**Consequences:**
+
+- D62 is superseded.
+- See [Routes](Routes.md#backends).
+
+## D68: Resolved binds normalize wildcard and loopback to family addresses
+
+**Decision:** built-in `ip` and `hostname` endpoints resolve the per-node bind to:
+
+```nix
+{
+  mode = "any" | "loopback" | "address";
+  ipv4 = { address = "..."; } | null;
+  ipv6 = { address = "..."; } | null;
+}
+```
+
+`"any"` resolves to `0.0.0.0` / `::`, `"loopback"` to `127.0.0.1` / `::1`, and an address
+selector copies its configured IPv4 and IPv6 families. The endpoint-level `bind` remains the
+declaration; the normalized value lives at `servingNodes.<node>.bind`.
+
+**Context:** the resolved view previously exposed `"any"` and `"loopback"` strings directly,
+forcing every service module to branch on declaration syntax and convert them to listener
+addresses. A service should consume resolved listener data, not the endpoint declaration
+vocabulary.
+
+**Reasoning:**
+
+- `0.0.0.0` and `127.0.0.1` are standard IPv4 listener realizations, but they are not
+  universal: IPv6 and dual-stack services need `::` and `::1`, and some services use `*`, an
+  empty host, multiple listeners, or socket activation instead.
+- Keeping `mode` preserves the semantic declaration for services that need to translate it to
+  their own configuration syntax, while `ipv4` and `ipv6` give literal addresses to services
+  that can use them directly.
+- A bind address is a listener property, not a node address. Adding synthetic wildcard or
+  loopback entries to `network.addresses` would pollute selectors, names, and routes.
+- D29 validation needs the selected source address and its visibility; it continues to use the
+  declaration source before normalization.
+
+**Consequences:**
+
+- Services use `bind.ipv4.address` or `bind.ipv6.address` instead of parsing `"any"` and
+  `"loopback"`.
+- Bind family payloads are `{ address = "..."; }`; routing prefix length is not part of a
+  listener bind.
+- Wildcard and loopback are resolved per family, not represented by one address string.
+- Extension endpoint types own their `nodeData`; built-in types use the normalized shape, and
+  extension types that expose a bind should follow the same convention.
+- The declaration `bind` is still present in the resolved endpoint for inspection; per-node
+  values are authoritative under `servingNodes`.

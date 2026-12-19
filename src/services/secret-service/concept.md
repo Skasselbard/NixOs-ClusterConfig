@@ -50,6 +50,14 @@ The secret service never stores plaintext secret values in the Nix store or in g
 
 ## Lifecycle
 
+### Bootstrapping a fresh secret root
+
+1. `secretsInitRoot` creates the root marker and empty placeholder sops files.
+2. `secretsKeyGenerateAll` creates the admin and host keys. Only run it on a root whose sops files are not yet populated.
+3. `secretsSyncKeyHolders` generates `.sops.yaml` and updates existing non-empty files; it skips empty placeholders and warns about them.
+4. Populate every declared secret with `secretSet` or `secretEdit`. Empty placeholders are not deployable: sops-nix build-time validation requires every declared key to exist, and `secretsCheck` rejects empty files.
+5. Install host keys, run `secretsCheck` as a pre-deployment preflight, then deploy. Runtime file and template checks happen after deployment.
+
 ### Provisioning a new machine
 
 1. Generate a dedicated age key, or select SSH/native key source.

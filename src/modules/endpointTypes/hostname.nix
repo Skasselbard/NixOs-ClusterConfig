@@ -88,7 +88,7 @@ in
           nodeData = builtins.listToAttrs (
             map (nodeName: {
               name = nodeName;
-              value = { inherit (endpoint) bind; };
+              value = { bind = helpers.normalizeBind endpoint.bind; };
             }) (lib.sort builtins.lessThan (builtins.attrNames servingNodes))
           );
           visibility = "cluster";

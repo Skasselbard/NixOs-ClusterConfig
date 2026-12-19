@@ -7,6 +7,7 @@
 # Usage in a flake.nix:
 #   configurations = (import ../00-exampleConfigs) { inherit pkgs; };
 #   machines = configurations.machines;
+#   staticInterfaces = configurations.staticInterfaces;
 #   secrets = configurations.secrets;
 #   homeModules = configurations.homeModules;
 { pkgs, ... }:
@@ -25,23 +26,29 @@ in
   secrets = import ./secrets;
 
   # Machine configurations for three VMs.
-  # Each VM gets the same base config (vm.nix) but with a different static IP.
+  # Each VM gets the same base config (vm.nix): hardware, boot, SSH, and disko.
+  # Networking is NOT included here — see `staticInterfaces` below.
   machines = {
 
-    vm0 = (import ./machines/vm.nix) {
-      inherit osDevicePath;
-      ip = "192.168.122.200";
-    };
+    vm0 = (import ./machines/vm.nix) { inherit osDevicePath; };
+    vm1 = (import ./machines/vm.nix) { inherit osDevicePath; };
+    vm2 = (import ./machines/vm.nix) { inherit osDevicePath; };
 
-    vm1 = (import ./machines/vm.nix) {
-      inherit osDevicePath;
-      ip = "192.168.122.201";
-    };
+  };
 
-    vm2 = (import ./machines/vm.nix) {
-      inherit osDevicePath;
-      ip = "192.168.122.202";
-    };
+  # Plain NixOS network configuration for the example VMs: a static address on
+  # eth0 and a default gateway. This is what you would write without
+  # ClusterConfig.
+  #
+  # It is a separate module on purpose. Early examples add it to each machine
+  # next to `machines.vmN`, so the reader sees ordinary NixOS networking. Later
+  # examples drop it once they declare their addresses with the ClusterConfig
+  # network model instead.
+  staticInterfaces = {
+
+    vm0 = (import ./machines/staticInterface.nix) { ip = "192.168.122.200"; };
+    vm1 = (import ./machines/staticInterface.nix) { ip = "192.168.122.201"; };
+    vm2 = (import ./machines/staticInterface.nix) { ip = "192.168.122.202"; };
 
   };
 

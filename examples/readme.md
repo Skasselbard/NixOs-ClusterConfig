@@ -13,9 +13,12 @@ Common configurations (NixOS machine configs, SSH keys, password hashes) are sha
 | [02](./02-formatScripts/) | Format Scripts | The three `formatScript` modes: `null` (skip), `"disko"` (automatic), and custom scripts |
 | [03](./03-homeManager/) | Home Manager | Per-user Home Manager modules, the `stateVersion` requirement, and `colmena` updates |
 | [04](./04-secretDeployment/) | Secret Deployment | Encrypted file secrets with the `secret-service` module and per-user permissions |
+| [05](./05-serviceEndpoints/) | Service Endpoints and Names | Declaring a service endpoint, binding it to an address, and publishing its name |
+| [06](./06-addressesAndRoutes/) | Addresses, Providers, HA, and Routes | Declared addresses, address providers, a keepalived VIP, and declared routes |
+| [07](./07-kubernetes/) | Kubernetes | Deferred to a later phase; see its README |
 | [08](./08-vms/) | Virtual Machines | Defining microVMs alongside machines, the microvm.nix backend, port forwarding, and VM state persistence with impermanence |
 
-> **Note:** Example 07 (Kubernetes) uses an older configuration and has not been re-tested with the current version of ClusterConfig. The unfinished Vault examples 05 and 06 are archived under [`archive/unfinished/vault/examples/`](../archive/unfinished/vault/examples/) and are not active examples.
+> **Note:** Example 07 (Kubernetes) uses an older configuration and has not been re-tested with the current version of ClusterConfig. The unfinished Vault examples are archived under [`archive/unfinished/vault/examples/`](../archive/unfinished/vault/examples/) and are not active examples.
 
 ## Prerequisites
 

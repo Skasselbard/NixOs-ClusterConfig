@@ -344,6 +344,9 @@ let
   };
   remoteKeyScript = secretCluster.packages.x86_64-linux.lab.remote.secretsInstallKey.text;
   localKeyScript = secretCluster.packages.x86_64-linux.lab.local.secretsInstallKey.text;
+  remoteCheckScript = secretCluster.packages.x86_64-linux.lab.remote.secretsCheck.text;
+  syncKeyHoldersScript = secretCluster.packages.x86_64-linux.lab.secrets.secretsSyncKeyHolders.text;
+  keyGenerateAllScript = secretCluster.packages.x86_64-linux.lab.secrets.secretsKeyGenerateAll.text;
   emptySelector = buildCluster {
     modules = [ modules.simple-dns modules.nameTypes.default ];
     domain = baseDomain // {
@@ -1152,6 +1155,45 @@ let
 
   phase3LocalBindEndpoint =
     phase3LocalBindCluster.nixosConfigurations.lab-node.config.clusterConfig.clusters.lab.network.endpoints.demo.ip.api;
+
+  phase3LoopbackBindCluster = buildCluster {
+    modules = [
+      modules.addressProviders.default
+      modules.endpointTypes.default
+      modules.nameTypes.default
+      ({ ... }: {
+        extensions.clusterServices.demo = {
+          defaultModule = { };
+          endpoints.exposes.ip.api = {
+            required = true;
+            port = 80;
+          };
+        };
+      })
+    ];
+    domain = baseDomain // {
+      clusters.lab = {
+        machines.node = node // {
+          network.interface.eth0.addresses.primary = {
+            ipv4 = {
+              address = "10.0.4.20";
+              prefixLength = 24;
+            };
+          };
+        };
+        services.demo = {
+          selectors = [ (filters.machineName "node") ];
+          endpoints.exposes.ip.api = {
+            address = { node = "primary"; };
+            bind = "loopback";
+          };
+        };
+      };
+    };
+  };
+
+  phase3LoopbackBindEndpoint =
+    phase3LoopbackBindCluster.nixosConfigurations.lab-node.config.clusterConfig.clusters.lab.network.endpoints.demo.ip.api;
 
   # Phase 4: name aggregation and a minimal name-provider view. The demo
   # service contributes a managed DNS endpoint and an unmanaged hostname
@@ -2099,7 +2141,7 @@ let
     };
 
   routeClusterWith =
-    { routes ? { }, clusterRoutes ? { }, networks ? { } }:
+    { routes ? { }, clusterRoutes ? { }, networks ? { }, knownAddresses ? { } }:
     buildCluster {
       modules = [ modules.default ];
       domain = baseDomain // {
@@ -2107,6 +2149,7 @@ let
           lab = {
             network = {
               inherit networks;
+              known.addresses = knownAddresses;
               routes = clusterRoutes;
             };
             machines.node = routeNode routes;
@@ -2122,6 +2165,34 @@ let
         };
       };
     };
+
+  # A node that also sets a NixOS default gateway, for the F1 guard.
+  routeClusterWithGateway =
+    { gateway ? null, gateway6 ? null, routes ? { } }:
+    buildCluster {
+      modules = [ modules.default ];
+      domain = baseDomain // {
+        clusters.lab = {
+          machines.node = routeNode routes // {
+            nixosModules = node.nixosModules ++ [
+              ({ lib, ... }: {
+                networking.defaultGateway = lib.mkIf (gateway != null) gateway;
+                networking.defaultGateway6 = lib.mkIf (gateway6 != null) gateway6;
+              })
+            ];
+          };
+        };
+      };
+    };
+
+  # Failed assertions on a node, as messages.
+  failedAssertions =
+    cluster: nodeName:
+    map (assertion: assertion.message) (
+      builtins.filter (assertion: !assertion.assertion) (
+        cluster.nixosConfigurations."lab-${nodeName}".config.assertions or [ ]
+      )
+    );
 
   routeScript =
     cluster: nodeName:
@@ -2249,10 +2320,31 @@ in
       ) cluster.flakeInfo.nixosConfigurations;
     secretSshTarget = lib.hasInfix "-p 2222 192.0.2.50" remoteKeyScript && !(lib.hasInfix "root@192.0.2.50" remoteKeyScript);
     secretLocalInstall = lib.hasInfix "mkdir -p \"$(dirname /var/lib/sops-nix/key.txt)\"" localKeyScript && !(lib.hasInfix "StrictHostKeyChecking=accept-new" localKeyScript);
+    # Helper scripts must carry path context for the evaluated sops root; a
+    # plain toString() path is not materialized by lazy Git source trees.
+    secretScriptKeepsSopsRootContext =
+      let
+        context = builtins.getContext syncKeyHoldersScript;
+      in
+      builtins.any (entry: entry.path or false) (builtins.attrValues context);
+    secretKeyGenerateAllGuard = lib.hasInfix "refusing to regenerate all keys" keyGenerateAllScript;
+    secretSyncWarnsOnEmpty = lib.hasInfix "managed sops file(s) are still empty" syncKeyHoldersScript;
+    secretCheckRejectsEmptySops = lib.hasInfix "sops file is empty" remoteCheckScript;
     packageSystem =
       arm.packages.aarch64-linux.lab.node.build.system == "aarch64-linux"
       && !(arm.packages ? x86_64-linux);
     isoTarget = armTarget.packages.x86_64-linux.lab.node.iso.system == "aarch64-linux";
+    # The installation ISO must keep a usable root login shell. Copying the
+    # node's users with a whole-user mkForce used to drop `shell`/`home`, so
+    # root fell back to /bin/nologin and nixos-anywhere could not log in.
+    isoRootLogin =
+      let
+        isoConfig = cluster.packages.x86_64-linux.alpha.host.iso.passthru.isoConfig;
+        root = isoConfig.users.users.root;
+      in
+      (root.shell.shellPath or root.shell) != "/bin/nologin"
+      && root.home == "/root"
+      && root.description == "System administrator";
     packageConflict = failed conflictingPackages.nixosConfigurations;
     packageIndexDoesNotForce =
       (builtins.head (
@@ -2413,7 +2505,9 @@ in
       && phase3Endpoint.required
       && phase3Endpoint.servingRoles == [ "server" ]
       && builtins.attrNames phase3Endpoint.servingNodes == [ "node" ]
+      && phase3Endpoint.servingNodes.node.bind.mode == "address"
       && phase3Endpoint.servingNodes.node.bind.ipv4.address == "10.0.0.10"
+      && phase3Endpoint.servingNodes.node.bind.ipv6 == null
       && phase3Endpoint.intents.visibility == "cluster"
       && builtins.length phase3Endpoint.targets == 1
       && (builtins.head phase3Endpoint.targets).node == "node"
@@ -2430,7 +2524,9 @@ in
           port = 5432;
         }
       ]
-      && phase3ClusterView.network.endpoints.demo.hostname.db.servingNodes.node.bind == "any"
+      && phase3ClusterView.network.endpoints.demo.hostname.db.servingNodes.node.bind.mode == "any"
+      && phase3ClusterView.network.endpoints.demo.hostname.db.servingNodes.node.bind.ipv4.address == "0.0.0.0"
+      && phase3ClusterView.network.endpoints.demo.hostname.db.servingNodes.node.bind.ipv6.address == "::"
       && phase3ClusterView.network.endpoints.demo.hostname.db.names.dns."db.example.com".managed == false
       && !(phase3ClusterView.network.endpoints.demo.unix ? admin);
     phase3Roles =
@@ -2440,7 +2536,9 @@ in
       && (builtins.head phase3RoleEndpoint.targets).address.ipv4.address == "10.0.1.11";
     phase3ClusterAddress =
       builtins.attrNames phase3ClusterAddressEndpoint.servingNodes == [ "node" ]
-      && phase3ClusterAddressEndpoint.servingNodes.node.bind == "any"
+      && phase3ClusterAddressEndpoint.servingNodes.node.bind.mode == "any"
+      && phase3ClusterAddressEndpoint.servingNodes.node.bind.ipv4.address == "0.0.0.0"
+      && phase3ClusterAddressEndpoint.servingNodes.node.bind.ipv6.address == "::"
       && (builtins.head phase3ClusterAddressEndpoint.targets).address.ipv4.address == "10.0.2.100"
       && !((builtins.head phase3ClusterAddressEndpoint.targets) ? node);
     phase3Extension =
@@ -2483,8 +2581,14 @@ in
       && failed phase3MissingProducerCluster.nixosConfigurations.lab-node.config.clusterConfig.clusters.lab.services.consumer.endpoints;
     phase3WantsMissing = phase3WantsMissingView.wants.cache == null;
     phase3LocalBind =
-      phase3LocalBindEndpoint.servingNodes.node.bind.intents.visibility == "loopback"
+      phase3LocalBindEndpoint.servingNodes.node.bind.mode == "address"
+      && phase3LocalBindEndpoint.servingNodes.node.bind.ipv4.address == "127.0.0.1"
+      && phase3LocalBindEndpoint.servingNodes.node.bind.ipv6 == null
       && phase3ClusterView.network.names ? dns;
+    phase3LoopbackBind =
+      phase3LoopbackBindEndpoint.servingNodes.node.bind.mode == "loopback"
+      && phase3LoopbackBindEndpoint.servingNodes.node.bind.ipv4.address == "127.0.0.1"
+      && phase3LoopbackBindEndpoint.servingNodes.node.bind.ipv6.address == "::1";
     phase4Names =
       let
         api = phase4Names.dns."api.demo.lab.example.com";
@@ -2799,6 +2903,52 @@ in
       in
       routeScript c "node" == "";
 
+    # Cluster-scope addresses are shared next hops: a cluster route naming one
+    # resolves on every node, and a node route can use it too.
+    routeClusterAddressBind =
+      let
+        c = routeClusterWith {
+          knownAddresses.gateway = {
+            ipv4 = {
+              address = "192.168.122.1";
+              prefixLength = 24;
+            };
+            tags = [ "uplink" ];
+            intents.visibility = "node";
+          };
+          clusterRoutes.default = {
+            destination = "0.0.0.0/0";
+            via = { address = "gateway"; };
+          };
+        };
+      in
+      routeCommands c "node"
+      == [ "  if ip route replace 0.0.0.0/0 via 192.168.122.1 proto 240; then" ];
+
+    routeClusterNamedInert =
+      let
+        c = routeClusterWith {
+          clusterRoutes.default = {
+            destination = "0.0.0.0/0";
+            via = { address = "gateway"; };
+          };
+        };
+      in
+      routeScript c "node" == "";
+
+    routeRejectsAmbiguousScopes = failedRoute (routeClusterWith {
+      knownAddresses.gw = {
+        ipv4 = {
+          address = "192.0.2.1";
+          prefixLength = 24;
+        };
+      };
+      routes.lab = {
+        destination = "10.50.0.0/16";
+        via = { address = "gw"; };
+      };
+    }) "node";
+
     routeCrossCluster =
       routeCommands
         (routeClusterWith {
@@ -2973,13 +3123,150 @@ in
       !(lib.hasInfix "set -e" script)
       && lib.hasInfix "failed=1" script
       && lib.hasInfix "exit 1" script;
-    # The readiness gate tests on-link resolvability, not mere resolvability.
+    # The readiness gate tests on-link resolvability, not mere resolvability,
+    # and retries within a bounded window (F7).
     routeReadinessGate =
-      lib.hasInfix "grep -q ' via '" (routeScript (routeCluster {
-        default = {
-          destination = "0.0.0.0/0";
-          via = "192.0.2.1";
+      let
+        script = routeScript (routeCluster {
+          default = {
+            destination = "0.0.0.0/0";
+            via = "192.0.2.1";
+          };
+        }) "node";
+      in
+      lib.hasInfix "wait_for_onlink" script
+      && lib.hasInfix "*\" via \"*" script
+      && lib.hasInfix "while [ \"$i\" -lt \"$tries\" ]" script;
+    # A route that states a device is meant to be off-link, so its gate is the
+    # device existing, not on-link resolvability (F6).
+    routeDeviceGate =
+      let
+        script = routeScript (routeCluster {
+          offlink = {
+            destination = "10.9.0.0/16";
+            via = {
+              ip = "203.0.113.9";
+              device = "eth1";
+            };
+          };
+        }) "node";
+      in
+      lib.hasInfix "wait_for_device eth1" script
+      && !(lib.hasInfix "wait_for_onlink ipv4" script);
+    # The `ip` field is a literal next hop and can carry a device (F8).
+    routeIpField =
+      routeCommands (routeCluster {
+        offlink = {
+          destination = "10.9.0.0/16";
+          via = {
+            ip = "203.0.113.9";
+            device = "eth1";
+          };
         };
-      }) "node");
+      }) "node"
+      == [ "  if ip route replace 10.9.0.0/16 dev eth1 via 203.0.113.9 onlink proto 240; then" ];
+    routeIpFieldNoDevice =
+      routeCommands (routeCluster {
+        lab = {
+          destination = "10.50.0.0/16";
+          via = { ip = "192.0.2.1"; };
+        };
+      }) "node"
+      == [ "  if ip route replace 10.50.0.0/16 via 192.0.2.1 proto 240; then" ];
+    routeIpFieldIpv6 =
+      routeCommands (routeCluster {
+        lab = {
+          destination = "fd00::/8";
+          via = { ip = "fd00::1"; };
+        };
+      }) "node"
+      == [ "  if ip -6 route replace fd00::/8 via fd00::1 proto 240; then" ];
+    routeIpFieldRejectsPrefix =
+      failedRoute (routeCluster {
+        lab = {
+          destination = "10.50.0.0/16";
+          via = { ip = "203.0.113.0/24"; };
+        };
+      }) "node";
+    routeIpFieldRejectsInvalid =
+      failedRoute (routeCluster {
+        lab = {
+          destination = "10.50.0.0/16";
+          via = { ip = "not-an-ip"; };
+        };
+      }) "node";
+    routeIpFieldRejectsCluster =
+      failedRoute (routeCluster {
+        lab = {
+          destination = "10.50.0.0/16";
+          via = {
+            ip = "203.0.113.9";
+            cluster = "other";
+          };
+        };
+      }) "node";
+    routeIpFieldRejectsBoth =
+      failedRoute (routeCluster {
+        lab = {
+          destination = "10.50.0.0/16";
+          via = {
+            ip = "203.0.113.9";
+            address = "gw";
+          };
+        };
+      }) "node";
+    # A literal IP written into `address` is still rejected (it is a name
+    # selector); the hint text is verified by hand, not by this test.
+    routeAddressRejectsLiteral =
+      failedRoute (routeCluster {
+        lab = {
+          destination = "10.50.0.0/16";
+          via = { address = "203.0.113.9"; };
+        };
+      }) "node";
+    # F1: a framework default route must not silently replace a NixOS gateway.
+    routeDefaultConflictsWithGateway =
+      let
+        messages = failedAssertions (routeClusterWithGateway {
+          gateway = "192.0.2.1";
+          routes.default = {
+            destination = "0.0.0.0/0";
+            via = "192.0.2.1";
+          };
+        }) "node";
+      in
+      builtins.any (message: lib.hasInfix "networking.defaultGateway" message) messages;
+    routeDefaultConflictsWithGateway6 =
+      let
+        messages = failedAssertions (routeClusterWithGateway {
+          gateway6 = "fd00::1";
+          routes.default = {
+            destination = "::/0";
+            via = "fd00::1";
+          };
+        }) "node";
+      in
+      builtins.any (message: lib.hasInfix "networking.defaultGateway6" message) messages;
+    routeNonDefaultWithGatewayIsAllowed =
+      let
+        messages = failedAssertions (routeClusterWithGateway {
+          gateway = "192.0.2.1";
+          routes.lab = {
+            destination = "10.50.0.0/16";
+            via = "192.0.2.1";
+          };
+        }) "node";
+      in
+      !(builtins.any (message: lib.hasInfix "network.routes default" message) messages);
+    routeDefaultWithoutGatewayIsAllowed =
+      let
+        messages = failedAssertions (routeClusterWithGateway {
+          routes.default = {
+            destination = "0.0.0.0/0";
+            via = "192.0.2.1";
+          };
+        }) "node";
+      in
+      !(builtins.any (message: lib.hasInfix "network.routes default" message) messages);
   };
 }

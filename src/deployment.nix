@@ -65,28 +65,35 @@ let
             )
           ) nixosConfig.users.users;
         in
-        # only apply basic configuration and ignore complex or custom options
+        # only apply basic configuration and ignore complex or custom options.
+        # Force each copied field individually so fields the node does not set
+        # (shell, home, description, ...) keep the ISO's own defaults instead of
+        # falling back to the option defaults (shell = nologin, home = /var/empty).
         forEachAttrIn filteredUsers (
-          userName: userConfig: with userConfig; {
-            inherit
-              enable
-              expires
-              extraGroups
-              group
-              hashedPassword
-              hashedPasswordFile
-              initialHashedPassword
-              initialPassword
-              isNormalUser
-              isSystemUser
-              name
-              openssh
-              packages
-              password
-              subGidRanges
-              uid
-              ;
-          }
+          userName: userConfig:
+          lib.mapAttrs (_: lib.mkForce) (
+            with userConfig;
+            {
+              inherit
+                enable
+                expires
+                extraGroups
+                group
+                hashedPassword
+                hashedPasswordFile
+                initialHashedPassword
+                initialPassword
+                isNormalUser
+                isSystemUser
+                name
+                openssh
+                packages
+                password
+                subGidRanges
+                uid
+                ;
+            }
+          )
         );
 
       groups = # filter some groups that get created by default
@@ -126,8 +133,8 @@ let
 
         "${flakeInputs.nixpkgs}/nixos/modules/installer/cd-dvd/installation-cd-minimal.nix"
 
-        # force overwrite iso root with node root to reuse passwords and ssh keys
-        { users.users.root = lib.mkForce users.root; }
+        # overwrite iso root with node root to reuse passwords and ssh keys
+        { users.users.root = users.root; }
 
         # useful settings to inherit from the node configuration
         ({ pkgs, ... }: {
@@ -317,8 +324,19 @@ in
           { clusterConfig }:
           let
             this = clusterConfig.clusters.this.nodes.this;
+            bootImage = bootImageNixosConfiguration this;
+            iso = nixos-generators.nixosGenerate (bootImage // { format = "iso"; });
+            # Expose the evaluated ISO configuration for tests (e.g. asserting
+            # the root login shell is usable). `overrideAttrs` keeps the
+            # derivation path unchanged.
+            isoConfig = (lib.nixosSystem {
+              system = bootImage.system;
+              modules = [ nixos-generators.nixosModules.iso ] ++ bootImage.modules;
+            }).config;
           in
-          nixos-generators.nixosGenerate ((bootImageNixosConfiguration this) // { format = "iso"; });
+          iso.overrideAttrs (old: {
+            passthru = (old.passthru or { }) // { inherit isoConfig; };
+          });
       };
     };
   };

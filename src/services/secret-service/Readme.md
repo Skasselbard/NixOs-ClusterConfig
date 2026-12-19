@@ -225,14 +225,16 @@ admin:
   testPassword: hunter2
 ```
 
-### 6. Check and deploy
+### 6. Install the key, check and deploy
 
 ```bash
-nix run .#example.vm1.secretsCheck
 nix run .#example.vm1.secretsInstallKey
+nix run .#example.vm1.secretsCheck
 ```
 
-`secretsCheck` is read-only. `adminKeySource` is required; it is the recovery recipient for every generated sops file. `secretsInstallKey` only installs or repairs the host key. Secret changes are deployed through the normal system closure, so there is no separate secret-transfer step.
+`secretsInstallKey` installs or repairs the host key. `secretsCheck` is a read-only pre-deployment preflight: it verifies the installed target key, recipients, and that every declared key exists and decrypts from its sops file. It does not inspect deployed runtime files or templates; verify those after deployment.
+
+`adminKeySource` is required; it is the recovery recipient for every generated sops file. Secret changes are deployed through the normal system closure, so there is no separate secret-transfer step. A fresh root must populate its placeholder sops files with `secretSet` or `secretEdit` before deployment; both the sops-nix build-time key check and `secretsCheck` reject empty placeholders.
 
 ## Commands
 
@@ -240,14 +242,14 @@ Most commands are parameterless. Everything they need is embedded at Nix evaluat
 
 | Command | Purpose |
 |---|---|
-| `nix run .#<clusterName>.<machineName>.secretsCheck` | Read-only verification of the key, decryption key holders, declared secrets and templates. |
+| `nix run .#<clusterName>.<machineName>.secretsCheck` | Read-only pre-deployment verification of the installed key, decryption key holders and declared secrets. Does not inspect deployed runtime files or templates. |
 | `nix run .#<clusterName>.<machineName>.secretsInstallKey` | Install or repair the host key only. |
 | `nix run .#<clusterName>.<machineName>.secretsKeyGenerate [-- --force]` | Generate a new key into its age source or KeePass entry. |
 | `nix run .#<clusterName>.secrets.secretsAdminKeyGenerate [-- --force]` | Generate or update the admin key source. |
 | `nix run .#<clusterName>.secrets.secretsKeyGenerateAll [-- --force]` | Generate every managed age/KeePass key, including the admin key. One-time bootstrap convenience. |
 | `nix run .#<clusterName>.<machineName>.secretEdit` | Edit the machine's default sops file. |
 | `nix run .#<clusterName>.<machineName>.secretSet -- --key <user>/<secret>` | Set one declared machine secret from stdin. |
-| `nix run .#<clusterName>.secrets.secretsInitRoot` | Create the initial secret-root marker and empty placeholder sops files. Safe to repeat; use `--force` to replace the marker. |
+| `nix run .#<clusterName>.secrets.secretsInitRoot` | Create the initial secret-root marker and empty placeholder sops files. Placeholders must be populated with `secretSet`/`secretEdit` before deployment. Safe to repeat; use `--force` to replace the marker. |
 | `nix run .#<clusterName>.secrets.secretsSyncKeyHolders` | Derive public keys, regenerate `<sopsRoot>/.sops.yaml`, run `sops updatekeys`, and rotate data keys when recipients changed. |
 | `nix run .#<clusterName>.secrets.secretsRotate` | Rotate data keys for every managed sops file. |
 | `nix run .#<clusterName>.secrets.secretEdit` | Edit the cluster sops file. |
@@ -295,6 +297,8 @@ nix run .#<cluster>.secrets.secretsInitRoot
 git add secrets/.secret-service-root
 ```
 
+The created sops files are empty placeholders. They let the flake evaluate before the first encrypted values exist, but they are not deployable: `sops-install-secrets` validates that every declared key exists in the encrypted files, and `secretsCheck` rejects empty placeholders. Populate every declared secret with `secretSet` or `secretEdit` before deployment. `secretsSyncKeyHolders` skips empty placeholders and warns about them.
+
 The marker contains only a random root ID, cluster names and FQDN; it is a safety guard, not a secret or authorization boundary.
 
 A “group” in this service is a **cluster-local secret group**, not an OS user group. A cluster secret with `sopsFile = "cluster/monitoring"` is projected only to the machines listed in `groups.monitoring`. Use cluster-wide files or machine files when different access is required. A cluster template can set `sopsFile = "cluster/<group>"` to limit projection to that group; without `sopsFile`, it is projected to all selected nodes and must reference only cluster-wide secrets.
@@ -319,9 +323,11 @@ change the logical secret value.
 
 `secretsSyncKeyHolders` is the configuration-driven command. It regenerates
 `<sopsRoot>/.sops.yaml` from the current machine and admin key sources, runs
-`sops updatekeys` on every managed file, and rotates data keys only when the
-generated recipient configuration changed. Use it after adding or removing a
-machine, changing a group, or changing a key source.
+`sops updatekeys` on every non-empty managed file, and rotates data keys only
+when the generated recipient configuration changed. Empty placeholder files are
+skipped and reported with a warning; populate them with `secretSet` or
+`secretEdit` before deployment. Use it after adding or removing a machine,
+changing a group, or changing a key source.
 
 `secretUpdateKeys` runs `sops updatekeys` without regenerating `.sops.yaml` or
 rotating data keys. It is mainly for manually edited recipients. After removing
@@ -374,7 +380,8 @@ For rollback, keep the old host identity for a short window, or keep it in KeePa
 
 | Symptom | Likely cause |
 |---|---|
-| `secret ... is not valid` at build time | A declared `key` is missing from the sops file. |
+| `secret ... is not valid` / `the key '...' cannot be found` at build time | A declared `key` is missing from the sops file, often because a fresh-root placeholder was never populated. Set the values with `secretSet` or `secretEdit`. |
+| `sops file is empty` from `secretsCheck` | The sops file is still an empty placeholder from `secretsInitRoot`; populate declared secrets before deployment. |
 | Activation cannot decrypt a file | The host public key is not a decryption key holder, or the key file is missing/wrong. Run `secretsCheck`. |
 | Secret path is missing at runtime | The secret is not declared for that machine, the key is wrong, or the service started before activation. Check `sops.secrets.<name>.path` and unit ordering. |
 | Service cannot read a secret | Check `owner`, `group` and `mode`; hardened units may need `ReadOnlyPaths` for `/run/secrets`. |

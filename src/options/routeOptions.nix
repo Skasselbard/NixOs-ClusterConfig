@@ -61,9 +61,23 @@ let
   };
 
   selectorOptions = {
+    ip = mkOption {
+      description = ''
+        A literal next-hop address (IPv4 or IPv6 host address, not a prefix).
+
+        Use this when the next hop is a value you write down rather than a
+        reference the framework resolves. It is the only form that can carry a
+        `device`, which an off-link next hop requires.
+      '';
+      type = nullOr str;
+      default = null;
+    };
+
     address = mkOption {
       description = ''
-        An address entry name under `network.addresses.ip`, not a DNS name.
+        An address entry name under `network.addresses.ip`, in node scope or
+        cluster scope. Not a DNS name and not a literal IP. Use `ip` for a
+        literal next-hop address.
       '';
       type = nullOr str;
       default = null;
@@ -77,7 +91,9 @@ let
 
     cluster = mkOption {
       description = ''
-        Cluster to resolve the next hop in. Defaults to the node's own cluster.
+        Cluster to resolve the next hop in. Defaults to the node's own cluster,
+        where node and cluster-scope addresses are eligible. A foreign cluster
+        resolves its cluster-scope and node addresses.
       '';
       type = nullOr str;
       default = null;

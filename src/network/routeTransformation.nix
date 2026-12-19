@@ -57,10 +57,21 @@ let
     in
     if (addresses.ip or { }) != { } then addresses.ip else thisAddresses.ip or { };
 
-  # A cross-cluster next hop resolves against the target cluster's node
-  # addresses. The cluster-scope view only holds cluster-scope addresses, so the
-  # node views are merged.
-  clusterAddresses =
+  # The cluster-scope addresses of one cluster.
+  clusterScopeAddresses =
+    clusterConfig: clusterName:
+    let
+      cluster = lookupCluster clusterConfig clusterName;
+      network = cluster.network or { };
+      addresses = network.addresses or { };
+    in
+    addresses.ip or { };
+
+  # A cross-cluster next hop resolves against the target cluster's
+  # cluster-scope addresses and node addresses. Views stay separate so a
+  # selector matching the same name in more than one view is reported as
+  # ambiguous instead of silently overwritten.
+  clusterAddressViewsFor =
     clusterConfig: clusterName:
     let
       cluster = lookupCluster clusterConfig clusterName;
@@ -74,7 +85,7 @@ let
         addresses.ip or { }
       ) nodes;
     in
-    builtins.foldl' (acc: view: acc // view) { } (builtins.attrValues nodeViews);
+    [ (clusterScopeAddresses clusterConfig clusterName) ] ++ builtins.attrValues nodeViews;
 
   # Resolve one scope's declarations into concrete routes.
   resolveScope =
@@ -82,7 +93,8 @@ let
       declarations,
       scopeLabel,
       ownAddresses,
-      clusterAddressesFor,
+      ownClusterAddresses,
+      clusterAddressViewsFor,
       ownCluster,
       networks,
     }:
@@ -91,10 +103,9 @@ let
       resolved = lib.concatMap (
         routeName:
         routes.resolveRoute {
-          inherit routeName scopeLabel ownAddresses networks;
+          inherit routeName scopeLabel ownAddresses ownClusterAddresses networks;
           declaration = declarations.${routeName};
-          clusterAddresses = clusterAddressesFor;
-          inherit ownCluster;
+          inherit clusterAddressViewsFor ownCluster;
         }
       ) names;
     in
@@ -162,6 +173,7 @@ let
     { declarations, clusterConfig, clusterName, nodeName, networks }:
     let
       ownAddresses = nodeAddresses clusterConfig clusterName nodeName;
+      ownClusterAddresses = clusterScopeAddresses clusterConfig clusterName;
       names = sortedNames (builtins.attrNames declarations);
       attempt =
         routeName:
@@ -183,17 +195,17 @@ let
                   declared = selector.cluster or null;
                 in
                 if declared == null then clusterName else declared;
-              addresses =
+              addressViews =
                 if clusterOf == clusterName then
-                  ownAddresses
+                  [ ownAddresses ownClusterAddresses ]
                 else
-                  clusterAddresses clusterConfig clusterOf;
+                  clusterAddressViewsFor clusterConfig clusterOf;
             in
             (wantedName != null || wantedTags != [ ])
             && (
               let
                 matches = routes.selectAddresses {
-                  inherit addresses;
+                  inherit addressViews;
                   selector = selector;
                   inherit routeName;
                   scopeLabel = "cluster '${clusterName}'";
@@ -208,9 +220,9 @@ let
             inherit routeName networks;
             declaration = declaration;
             scopeLabel = "cluster '${clusterName}'";
-            inherit ownAddresses;
+            inherit ownAddresses ownClusterAddresses;
             ownCluster = clusterName;
-            clusterAddresses = clusterAddresses clusterConfig;
+            clusterAddressViewsFor = clusterAddressViewsFor clusterConfig;
           }
         else
           [ ];
@@ -228,16 +240,16 @@ let
               declared = selector.cluster or null;
             in
             if declared == null then clusterName else declared;
-          addresses =
+          addressViews =
             if clusterOf == clusterName then
-              ownAddresses
+              [ ownAddresses ownClusterAddresses ]
             else
-              clusterAddresses clusterConfig clusterOf;
+              clusterAddressViewsFor clusterConfig clusterOf;
         in
         if wantedName == null && wantedTags == [ ] then
           0
         else
-          builtins.length (routes.matchAddresses { inherit addresses selector; });
+          builtins.length (routes.matchAddresses { inherit addressViews selector; });
       safeAttempt =
         routeName:
         let
@@ -256,9 +268,9 @@ let
             inherit routeName networks;
             declaration = declaration;
             scopeLabel = "cluster '${clusterName}'";
-            inherit ownAddresses;
+            inherit ownAddresses ownClusterAddresses;
             ownCluster = clusterName;
-            clusterAddresses = clusterAddresses clusterConfig;
+            clusterAddressViewsFor = clusterAddressViewsFor clusterConfig;
           }
         else
           [ ];
@@ -282,14 +294,14 @@ in
         nodeRoutes = nodeNetwork.routes or { };
 
         ownAddresses = nodeAddresses clusterConfig clusterName nodeName;
+        ownClusterAddresses = clusterScopeAddresses clusterConfig clusterName;
 
         nodeResolved = resolveScope {
           declarations = nodeRoutes;
           scopeLabel = "node '${clusterName}.${nodeName}'";
-          ownAddresses = nodeAddresses clusterConfig clusterName nodeName;
-          inherit networks;
+          inherit ownAddresses ownClusterAddresses networks;
           ownCluster = clusterName;
-          clusterAddressesFor = clusterAddresses clusterConfig;
+          clusterAddressViewsFor = clusterAddressViewsFor clusterConfig;
         };
 
         # D54: a cluster route may not state a device, because a kernel device
@@ -315,12 +327,36 @@ in
           inherit resolved ownAddresses;
           scopeLabel = "node '${clusterName}.${nodeName}'";
         }) resolved);
+
+        # F1: `ip route replace` matches on destination and metric, not on
+        # `proto`, so a framework default route silently replaces a NixOS
+        # `networking.defaultGateway`. Refuse the combination rather than let
+        # one mechanism quietly win.
+        defaultDestinations = builtins.filter (
+          route: route.destination == "0.0.0.0/0" || route.destination == "::/0"
+        ) checked;
+        hasV4Default = builtins.any (route: route.destination == "0.0.0.0/0") defaultDestinations;
+        hasV6Default = builtins.any (route: route.destination == "::/0") defaultDestinations;
+        scopeLabel = "node '${clusterName}.${nodeName}'";
       in
       if resolved == [ ] then
         [ ]
       else
         [
-          ({ pkgs, ... }: {
+          ({ pkgs, config, ... }: {
+            # The guard runs in the node module so it can read the NixOS
+            # gateway options. Reading them here does not recurse: this module
+            # writes only `systemd.services`.
+            assertions = [
+              {
+                assertion = !(hasV4Default && (config.networking.defaultGateway or null) != null);
+                message = "clusterConfig: ${scopeLabel} declares a network.routes default route (0.0.0.0/0) while networking.defaultGateway is set. `ip route replace` matches on destination and metric, not proto, so the framework route would silently replace the NixOS gateway. Keep one mechanism per destination: remove networking.defaultGateway, or declare a non-default route";
+              }
+              {
+                assertion = !(hasV6Default && (config.networking.defaultGateway6 or null) != null);
+                message = "clusterConfig: ${scopeLabel} declares a network.routes default route (::/0) while networking.defaultGateway6 is set. `ip route replace` matches on destination and metric, not proto, so the framework route would silently replace the NixOS gateway. Keep one mechanism per destination: remove networking.defaultGateway6, or declare a non-default route";
+              }
+            ];
             systemd.services.clusterconfig-routes = {
               description = "ClusterConfig static routes";
               wantedBy = [ "network.target" ];
