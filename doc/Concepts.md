@@ -62,13 +62,34 @@ Each machine definition has these key attributes:
 | --- | --- |
 | `system` | The platform, e.g., `"x86_64-linux"` |
 | `nixosModules` | A list of NixOS modules that form the machine's system configuration |
-| `deployment.targetHost` | The SSH address used for remote deployment |
+| `deployment.targetHost` | Literal SSH host/IP or a node address selector; `null` disables remote deployment |
 | `deployment.targetUser` | (Optional) The SSH user for deployment |
 | `deployment.formatScript` | (Optional) Format script for initial setup: `null`, `"disko"`, or a custom script |
 | `users` | (Optional) Machine-specific users in addition to cluster users |
 <!-- | `secrets` | (Optional) Secret definitions (when the secret-service module is loaded) | -->
 
 The `nixosModules` list contains standard NixOS modules — the same kind you would use in a standalone `nixosSystem` call. ClusterConfig adds additional modules during evaluation (e.g., hostname, user definitions, service modules).
+
+### Deployment target selectors
+
+`deployment.targetHost` configures the SSH target used by the deploy/create/format tooling:
+
+```nix
+deployment.targetHost = "192.168.122.200";        # literal hostname or IP
+deployment.targetHost = { address = "primary4"; }; # node address name
+deployment.targetHost = { tags = [ "deploy" ]; };  # exactly one matching node address
+deployment.targetHost = null;                     # no remote target
+```
+
+- Address selectors resolve against the node's own resolved addresses only, exactly one
+  address.
+- Cluster/VIP addresses and addresses belonging to other nodes are not valid deployment
+  targets; a moving or shared address makes the deployment identity ambiguous. Use a literal
+  hostname/IP for an explicit external/bastion alias.
+- Future VM/container deployment backends that deploy through a host define their own explicit
+  host/proxy target rather than selecting another node through `targetHost`.
+- The old literal `"{hostname}"` sentinel is removed. Use an explicit hostname or address
+  selector instead.
 
 ## VM Configuration
 

@@ -98,9 +98,12 @@ clusters.lab.network.ipv4.known.addresses.externalVip = {
 ```
 
 Provider declarations from multiple memberships or standalone roots are flattened into one node
-or cluster view. Same provider/input declarations merge; shared input options must agree; address
-names remain unique per scope. Provider names inside a membership or network block must not
-collide with block options (for instance `routes`).
+or cluster view. Same provider/input declarations merge using the provider's declared Nix option
+types: attrsets recurse, lists follow their option type merge (for example a unique-list merge
+for bridge members), and conflicting scalar definitions error. A provider may add a merge
+validation/customization hook. Address names remain unique per scope. Provider names inside a
+membership or network block must not collide with block options (for instance `routes`). See
+[provider input merging](ClusterNetworks.md#node-membership-and-interface-placement).
 
 ## `interface`
 
@@ -115,12 +118,13 @@ machines.vm0.network.networks.lan4.interface.eth1.addresses.kubeapi = {
 ```
 
 - **Writes:** `networking.interfaces.<input>.ipv4.addresses` / `.ipv6.addresses` using the
-  address plus the prefix derived from the membership subnet.
-- **Resolved:** `provider = "interface"`, `input = "<device>"`, network membership metadata.
-- **Validation:** network-bound; family matches subnet `addressType`; address lies inside subnet
-  CIDR; declared address type allowed by provider and network type.
-- Standalone `network.<addressType>.interface...` is rejected because a configured interface
-  address requires a network-derived prefix.
+  address plus the prefix derived from the membership subnet, or an explicit standalone
+  `prefixLength`.
+- **Resolved:** `provider = "interface"`, `input = "<device>"`, network membership metadata
+  where applicable.
+- **Validation:** family matches the concrete address type and, in a network, subnet
+  `addressType`/CIDR. A standalone configured interface address requires explicit
+  `prefixLength`.
 
 ## `match`
 
@@ -155,9 +159,14 @@ machines.vm0.network.networks.lan4.bridge.br0 = {
 
 - Input: bridge name; input option `members`.
 - Writes `networking.bridges.<input>.interfaces = members` and nested interface addresses using
-  the membership subnet prefix.
+  the membership subnet prefix or explicit standalone prefix.
 - Resolved per address with `provider = "bridge"`, `input = "<bridge>"`.
-- Address type/CIDR validation comes from the membership network.
+- A bridge input may appear in several memberships or standalone roots (for example addresses in
+  `lan4`, `lan6`, and a standalone loopback-style address). Its input options merge through the
+  provider's option merge (bridge `members` uses unique-list semantics); address entries stay
+  distinct with their network context.
+- Address type/CIDR validation comes from the membership network when network-bound; standalone
+  configured addresses require explicit `prefixLength`.
 
 ## `inference`
 
@@ -219,9 +228,10 @@ machines.vm0.network.networks.lan4.reference.primary.addresses.public = {
 
 ## `keepalived`
 
-Keepalived implements VRRP virtual routers and cluster-address VIPs. The VIP belongs to a subnet
-network because keepalived configures an interface prefix; node participation is declared in the
-node's matching network membership.
+Keepalived implements VRRP virtual routers and cluster-address VIPs. Network-bound VIPs belong
+to a subnet network so the prefix is derived; a standalone VIP requires an explicit prefix.
+Node participation is declared in the node's matching network membership, or in the matching
+standalone address-type root when the VIP is standalone.
 
 ```nix
 clusters.lab.network.networks.subnet.lan4.keepalived.api.addresses.vip = {
@@ -239,7 +249,9 @@ machines.cp1.network.networks.lan4.keepalived.api = {
   `useVmac`, `vmacInterface`, `vmacXmitBase`, `unicastSrcIp`, `unicastPeers`, `trackScripts`,
   `extraConfig`.
 - Cluster input options: `virtualRouterId`, `authPass`, `advertInterval`, and VIP addresses.
-  Cluster VIP addresses require a network/subnet membership for type/prefix validation.
+  Cluster VIP addresses in a network use the subnet type/prefix; standalone VIPs require
+  explicit `prefixLength`. The same keepalived input can span networks; its shared input
+  options merge and each VIP retains its network context.
 - Node participation must reference a network membership; the cluster VIP and node router share
   the input name and network.
   
@@ -262,7 +274,9 @@ clusters.lab.network.networks.subnet.lan4.nodeAddress.cp1.addresses.api = {
 
 ## Writing an address provider
 
-Providers register under `extensions.addressProviders.<name>` with:
+See [Extensions](Extensions.md#4-address-providers-extensionsaddressproviders) for the complete
+registration schema and merge-hook details. In summary, providers register under
+`extensions.addressProviders.<name>` with:
 
 - supported concrete `addressTypes` (each must be registered; provider is validated against
   them and the placement/network type);
@@ -270,8 +284,10 @@ Providers register under `extensions.addressProviders.<name>` with:
   and `resolve`;
 - `resolve` returns concrete address entries/payloads; the framework validates placement, network
   membership, address type, and payload schema.
-- Node modules receive enough resolved context (network/subnet prefix, concrete address) to
-  generate NixOS/networkd config.
+- Node modules receive enough resolved context (network/subnet prefix or standalone explicit
+  prefix, concrete address) to generate NixOS/networkd config.
+- Shared input options across network/standalone placements merge using provider-declared Nix
+  option types; an optional merge hook can validate or customize merged inputs.
 - Providers do not own routes; route/gateway ownership belongs to network types such as `subnet`.
   The framework owns the reusable route-realization engine.
 

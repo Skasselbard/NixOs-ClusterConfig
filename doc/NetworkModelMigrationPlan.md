@@ -1465,9 +1465,10 @@ address. The docs have been updated first to the target model. Implementation st
    Standalone addresses are structural external addresses under `network.<addressType>`; no
    reserved `"external"` string is needed. `reference` must stay in the same network as its
    target and inherits the target network when omitted; `nodeAddress` preserves the network.
-   Configured host-interface addresses belong to subnet networks; truly external addresses are
-   for unconfigured/VIP/endpoint/known use. A provider that configures an interface rejects an
-   external address unless a local/host network supplies its prefix.
+   Network-bound host-interface addresses derive their prefix from the subnet; a standalone
+   configured interface address supplies its prefix manually. Unconfigured standalone addresses
+   (known/VIP/endpoint) may omit a prefix. Standalone configured addresses are therefore allowed
+   with an explicit `prefixLength`.
    **Decided by:** design review, carried into Phase 8. **Date:** 2026-12-19.
 
 7. **Are old APIs kept?**
@@ -1521,6 +1522,16 @@ machines.vm0.network.ipv4.known.addresses.management = {
   address = "10.0.0.50";
 };
 
+# standalone configured interface address supplies its prefix manually
+machines.vm0.network.ipv4.interface.lo.addresses.loopback = {
+  address = "127.0.0.1";
+  prefixLength = 8;
+  intents.visibility = "loopback";
+};
+
+# deployment target selector (node-scope address)
+machines.vm0.deployment.targetHost = { address = "primary"; };
+
 # low-level node-local escape hatch
 machines.vm0.network.hostRoutes.offlink = {
   destination = "203.0.113.0/24";
@@ -1531,16 +1542,27 @@ machines.vm0.network.hostRoutes.offlink = {
 ### Tasks
 
 - [x] Update design docs first: `ClusterNetworks.md`, `NodeAddresses.md`, `AddressProviders.md`,
-      `Routes.md`, `ServiceEndpoints.md`, `NameProviders.md`, `Extensions.md`, `Decisions.md`.
+      `Routes.md`, `ServiceEndpoints.md`, `NameProviders.md`, `Extensions.md`, `Concepts.md`,
+      `GettingStarted.md`, `VirtualMachines.md`, `Decisions.md`.
 - [ ] Add `extensions.addressTypes` split/placements and built-in `ipv4`/`ipv6` types; remove
-      the single `ip` payload schema and address-level prefixLength.
+      the single `ip` payload schema and address-level prefix wrapper. Add `networkLinkedFields`
+      and standalone manual `prefixLength` validation.
 - [ ] Add `extensions.networkTypes` registry with registered-address-type validation, `subnet`
-      built-in type, declaration/resolved options, `validateAddress`, and route/gateway schema.
+      built-in type, declaration/resolved options, `validateAddress`, `deriveAddress`, and
+      route/gateway schema.
 - [ ] Implement cluster `network.networks.<type>.<name>` and node `network.networks.<name>`
-      membership declarations, provider declaration flattening/merging across memberships, and
-      standalone `network.<addressType>.<provider>...` roots.
+      membership declarations, cluster/node provider declaration flattening and Nix-option-based
+      merging (plus optional provider merge hook), and standalone `network.<addressType>.<provider>...`
+      roots.
+- [ ] Implement resolved network views with `members` and grouped `addresses` (`cluster` and
+      `nodes`); leave names as a future filtered reference view.
 - [ ] Update address providers to concrete address types (`ipv4`/`ipv6`), membership placement,
-      network-derived prefix/family, same-network alias rules, and provider validation.
+      network-derived linked fields or standalone explicit prefix, same-network alias rules, and
+      provider validation. Bridge-style shared input declarations must merge with provider option
+      semantics (unique-list where appropriate).
+- [ ] Replace `deployment.targetHost` special `"{hostname}"` handling with literal/null or a
+      node-scope address selector resolving exactly one node address; update deploy/create/format,
+      Colmena, nixosAnywhere, secret-service tooling, and docs.
 - [ ] Implement subnet network type gateways (literal/address/tags, per-node resolution) and
       subnet routes (destinations, family, metrics, multipath, realization on members).
 - [ ] Adapt existing route realization engine and guards; add membership route overrides and
@@ -1559,7 +1581,15 @@ machines.vm0.network.hostRoutes.offlink = {
   minimal `network.networks` surface remains.
 - Network types and address types are separated correctly, one address type per network instance,
   and placement rules are enforced.
-- Provider declarations under memberships and standalone type roots resolve and merge correctly.
+- Provider declarations under memberships/networks/standalone roots resolve and merge correctly
+  using provider option semantics; bridge input options merge without duplicating members.
+- Cluster-level network addresses and standalone cluster addresses work; resolved network views
+  expose members and grouped addresses.
+- Network-linked fields are derived from network types; standalone configured addresses require
+  manual prefixes; unconfigured standalone addresses may omit them.
+- `deployment.targetHost` accepts literals or exactly-one node address selectors; the
+  `"{hostname}"` magic string and special cases are removed; cluster/other-node addresses are
+  rejected for machine deployment targets.
 - Subnet gateways/routes, membership overrides, and node `hostRoutes` realize correctly; old
   route safety guarantees remain (D46, D51, D52, D56, D58, D59, D66, D67).
 - `ip` endpoints and names support single/dual-family resolution, `ipFamily`, typed target/bind

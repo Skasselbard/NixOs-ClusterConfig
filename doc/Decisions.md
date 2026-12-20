@@ -1641,6 +1641,9 @@ vocabulary.
 
 ## D69: Address types are split into `ipv4` and `ipv6` with placements
 
+> **Updated by D79:** Standalone IP addresses may set `prefixLength` manually; network placements
+> link it from the network instead of accepting a manual prefix.
+
 **Decision:** The single built-in `ip` address type is replaced by separate `ipv4` and `ipv6`
 address types. Each address declaration is single-family and has no declaration-level
 `ipv4`/`ipv6` wrapper or `prefixLength`; network membership supplies family/prefix validation.
@@ -1709,8 +1712,9 @@ remain unique per node across all placements.
 - Provider names no longer collide at the network root; they live inside memberships or address
   type roots. Address type names are reserved at the network root and validated against
   framework namespaces.
-- Configured host-interface addresses require a subnet network for prefix derivation; external
-  known/VIP/endpoint addresses may be standalone.
+- Network-bound host-interface addresses derive their prefix from the subnet network; standalone
+  configured interface addresses supply an explicit prefix; external known/VIP/endpoint addresses
+  may be standalone without one.
 - `reference` stays in the same network; `nodeAddress` preserves the source network/type.
 
 ## D72: Routes are network-type properties; node host routes are a separate escape hatch
@@ -1779,6 +1783,9 @@ not provided.
 
 ## D75: External addresses are standalone; aliases stay in the same network
 
+> **Updated by D79:** Standalone configured interface addresses are allowed when they supply an
+> explicit `prefixLength`; they are not restricted to subnet networks.
+
 **Decision:** There is no reserved `"external"` network string in the structural model.
 Addresses declared outside network memberships are standalone/external under the address-type
 root `network.<addressType>...`. A configured interface address that needs a prefix must belong
@@ -1809,3 +1816,91 @@ VIP can be referenced as a gateway when a router service actually forwards traff
   the router service's responsibility.
 - Route family must match the subnet address type; IPv4 gateways/routes live on IPv4 subnets,
   IPv6 on IPv6 subnets.
+
+
+## D77: Deployment targets use literals or node address selectors; no `{hostname}` sentinel
+
+**Decision:** `deployment.targetHost` accepts a literal hostname/IP, `null` (no remote target),
+or a node-scope address selector `{ address = "name"; }` / `{ tags = [ ... ]; }` resolved
+against that node's own addresses, requiring exactly one match. Cluster addresses and other
+nodes' addresses are not valid machine deployment targets. The literal string `"{hostname}"`
+special case is removed.
+
+**Context:** `{hostname}` was a ClusterConfig-internal placeholder passed as Colmena's default
+`name`; it was undocumented and resolved inconsistently (`networking.hostName` in Colmena,
+node name in deploy/nixosAnywhere/secret-service).
+
+**Reasoning:**
+
+- A deployment target identifies one node; address selectors should resolve node-scope addresses
+  like other selectors.
+- A cluster/VIP address can move, making create/format/deploy destructive-to-wrong-node risk;
+  literal hostname/IP covers a deliberate bastion alias.
+- Future VM/container backends need explicit host/proxy deployment semantics, not loose
+  cross-node address selection in `targetHost`.
+- Removing the magic string avoids leaks from the Colmena option default and prepares a future
+  split from Colmena.
+
+**Consequences:**
+
+- Node deployment target selectors have exactly-one-node-address semantics.
+- `targetHost` defaults to `null`; remote deployment requires explicit configuration.
+- `{hostname}` special cases are removed from deploy/create/format, Colmena, and secret-service
+  tooling.
+
+## D78: Cluster addresses use network placement; resolved networks group addresses
+
+**Decision:** Cluster-scope address providers follow the same placement rules as node
+providers: network-bound cluster providers are declared inside the cluster network declaration
+and standalone cluster providers under `network.<addressType>...`. Resolved network views expose
+`members` and grouped resolved `addresses` (`cluster` plus per-member `nodes`), while names are
+not duplicated into network views initially.
+
+**Consequences:**
+
+- Cluster `keepalived`/`known`/`reference`/`nodeAddress` addresses can be network-bound or
+  standalone; configured standalone addresses supply prefixes manually.
+- `nodeAddress` preserves the source network/type and must match the network when network-bound.
+- Same provider/input declarations across networks merge provider options while VIP addresses
+  retain their network context.
+- Network resolved views are derived from the cluster/node address views; future name references
+  can be added without duplicating name entries.
+
+## D79: Network-linked address fields and standalone prefixes
+
+**Decision:** Address types may declare `networkLinkedFields` and network types may provide
+`deriveAddress` for those fields. In a network placement linked fields are forbidden on the
+address declaration and provided by the network type (for subnet: `prefixLength` from CIDR). In
+standalone placement no network derivation occurs; configured interface providers require an
+explicit `prefixLength`, while unconfigured known/VIP/endpoint addresses may omit it.
+
+**Reasoning:**
+
+- Prefix/family shared with a network should have one source of truth and no invalid state.
+- Standalone/local interface addresses still need a manually supplied prefix (for example
+  loopback or a non-cluster interface).
+- The link is generic through extension hooks rather than hard-coded subnet-only fields.
+
+**Consequences:**
+
+- Network address declarations contain only provider/address values; linked fields are rejected.
+- Provider modules receive derived prefix metadata in network placements or manual standalone
+  prefixes where provided.
+- Future network types can link other shared address fields using the same contract.
+
+## D80: Provider input declarations merge using provider option semantics
+
+**Decision:** Same provider/input declarations across memberships, networks, and standalone roots
+are merged by evaluating the provider's declared Nix input option tree with normal module merge
+semantics (attrsets recurse, list types follow their merge, conflicting scalars error). Providers
+may provide an optional merge-validation/customization hook. Address leaves remain distinct with
+network context; address names stay unique per scope. One merged provider resolve/module
+invocation receives the merged input and all context-aware address entries.
+
+**Consequences:**
+
+- Providers such as `bridge` can declare unique/custom list merges so repeated members across
+  memberships do not duplicate entries.
+- Providers wanting differing definitions to error can enforce that through option types/hooks.
+- Arbitrary provider input configs are not silently merged by a framework guess; the provider
+  owns its option contract.

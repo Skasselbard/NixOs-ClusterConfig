@@ -23,7 +23,7 @@ Two VMs with the same short name may exist in different clusters, but cannot be 
 | **Deployment** | nixos-anywhere, colmena, nixos-rebuild | Injected into host's NixOS config |
 | **Network** | Physical NIC, own IP on network | Virtual NIC declared in vm backend; IPs configured in `nixosModules` |
 | `host` | N/A (self-hosted) | FQDN of the machine that hosts this VM |
-| `deployment.targetHost` | Required | N/A |
+| `deployment.targetHost` | Required for remote deployment; literal or node address selector; `null` disables it | N/A |
 | `deployment.formatScript` | Optional | N/A |
 | **Packages** | `build`, `deploy`, `create`, `iso`, `format` | Shared node or explicitly registered VM packages; no machine-only deployment commands |
 

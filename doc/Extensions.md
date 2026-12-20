@@ -180,19 +180,28 @@ such as `certificates.generate` are supported. See
 Register an address type. Built-ins are `ipv4` and `ipv6`. The type name is the key under `extensions.addressTypes` and
 the resolved path `network.addresses.<addressType>`.
 
-An address type declares its placement rules, payload schema and validation:
+An address type declares its placement rules, payload schema, validation, and optional
+network-linked fields:
 
 ```nix
 {
   config.extensions.addressTypes.ipv4 = {
     description = "IPv4 address.";
     placements = [ "network" "standalone" ];
-    declarationOptions = { address = ...; };
-    resolvedOptions = { address = ...; };
+    declarationOptions = {
+      address = ...;
+      prefixLength = ...; # used for standalone declarations
+    };
+    resolvedOptions = { address = ...; prefixLength = ...; };
+    networkLinkedFields = [ "prefixLength" ];
     validate = { providerName, name, payload }: ...;
   };
 }
 ```
+
+`networkLinkedFields` names fields supplied by a network type instead of the address
+declaration. In a network placement those fields are forbidden in configuration and derived by
+the network type; in standalone placement they may be supplied manually where required.
 
 `placements` is a list of allowed declaration locations:
 
@@ -236,7 +245,13 @@ block's options; framework namespaces at `network` root are reserved.
 
 Provider declarations stay under `config.domain...network`; they are not copied into resolved
 views. Provider modules are copied into a node only when that node declares an input for the
-provider in a membership or standalone root.
+provider in a membership or standalone root. Declarations of the same provider/input across
+memberships, networks, or standalone roots are merged by evaluating the provider's input option
+tree with normal Nix module merge semantics: attrsets recurse, lists follow their option type
+merge, and scalar conflicts error. A provider may supply an optional merge-validation or custom
+merge hook for stricter/derived behavior (for example a unique-list merge for bridge members).
+Address leaves stay distinct with their network context and globally unique names. Providers do
+not gain route fields; routes are a network-type property.
 
 ### 5. Network Types (`extensions.networkTypes`)
 
@@ -247,6 +262,8 @@ Register a network type. Built-in `subnet` is a normal registration. A network t
   exactly one of them;
 - declaration/resolved payload options (for `subnet`: `addressType`, `cidr`, `gateways`, `routes`);
 - `validate` for the network payload and `validateAddress` for member containment/type check;
+- `deriveAddress = { network, address }: { ... };` for fields listed in the address type's
+  `networkLinkedFields` (for `subnet`: `prefixLength` from the CIDR);
 - optional network capabilities such as gateways/routes; other network types may omit routes.
 
 ```nix
@@ -258,6 +275,7 @@ Register a network type. Built-in `subnet` is a normal registration. A network t
     resolvedOptions = { ... };
     validate = { name, payload }: ...;
     validateAddress = { network, address }: ...;
+    deriveAddress = { network, address }: { prefixLength = ...; };
   };
 }
 ```

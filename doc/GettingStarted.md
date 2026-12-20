@@ -112,6 +112,10 @@ Create a `flake.nix` that imports ClusterConfig and your machine configurations:
 
 > **Important:** The return value of `buildCluster` must be the flake output. It contains `nixosConfigurations`, `packages`, `apps`, and other standard flake attributes.
 
+`deployment.targetHost` accepts a literal hostname/IP or a node address selector such as
+`{ address = "primary4"; }` or `{ tags = [ "deploy" ]; }`; the selector resolves to exactly one
+address of that node. Set it to `null` when the node has no remote deployment target.
+
 ## Step 2: Write Machine Configurations
 
 Each machine needs a standard NixOS configuration module. This is normal NixOS — no ClusterConfig-specific syntax required:

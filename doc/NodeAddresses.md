@@ -144,10 +144,21 @@ machines.vm0.network.unix.socket.addresses.control = {
 };
 ```
 
-Standalone addresses are for external/VIP/load-balancer/endpoint-only/unmanaged values or
-network-independent address types. Configured host-interface addresses belong to a subnet
-network so family and prefix are derived and validated; a provider that configures an interface
-rejects a standalone address without a network-derived prefix.
+Standalone addresses are for external/VIP/load-balancer/endpoint-only/unmanaged values,
+node-local interface addresses, or network-independent address types. A configured interface
+address may be standalone when it supplies its prefix manually:
+
+```nix
+machines.vm0.network.ipv4.interface.lo.addresses.loopback = {
+  address = "127.0.0.1";
+  prefixLength = 8;
+  intents.visibility = "loopback";
+};
+```
+
+Unconfigured standalone addresses (known/VIP/endpoint-only) may omit the prefix. A provider
+that configures an interface requires one when standalone; in a network placement the prefix is
+linked from the network and a manual prefix is forbidden.
 
 ## Leaf options and payload
 
@@ -157,16 +168,23 @@ Every address leaf has framework fields and address-type/provider options:
 | --- | --- | --- |
 | `tags` | framework | classification for selectors |
 | `intents.visibility` | framework | semantic audience |
-| address payload | address type/provider | for `ipv4`/`ipv6`: `{ address = "..."; }` |
+| address payload | address type/provider | for `ipv4`/`ipv6`: `{ address = "..."; prefixLength? = ...; }` |
 
-There is no declaration `prefixLength` for a
-network-bound address. The subnet's CIDR supplies family and prefix. Standalone addresses have
-no derived prefix; a provider that needs a prefix cannot configure them without a network.
+For a network-bound address, the network supplies family and linked fields such as
+`prefixLength`; the declaration must not set linked fields. For a standalone address, family
+comes from the address-type root and a configured provider requires explicit `prefixLength`;
+unconfigured addresses may omit it.
+
+Network-linked fields are declared by the address type (`networkLinkedFields`) and derived by
+the network type (`deriveAddress`). See
+[Network-linked address fields](ClusterNetworks.md#network-linked-address-fields).
 
 Provider concrete-type validation: the provider declares which address types it supports and the
 framework chooses/validates the concrete type from the network membership or the standalone
 `network.<addressType>` root. A provider supporting both `ipv4` and `ipv6` appears under both
-roots/memberships as needed.
+roots/memberships as needed. Provider input options across placements merge using the
+provider's Nix option types; see
+[provider input merging](ClusterNetworks.md#node-membership-and-interface-placement).
 
 ## Uniqueness
 
@@ -180,6 +198,29 @@ unique within a cluster across all network types.
 A node may name one of its addresses `primary`. It is a local convention, not a cluster-wide
 inferred default. In a dual-stack node, names such as `primary4` and `primary6` are a useful
 convention because one address belongs to one subnet family.
+
+## Addresses in deployment targets
+
+`deployment.targetHost` on a machine accepts a literal hostname/IP or a node address selector
+resolved against that node's own addresses:
+
+```nix
+machines.vm0.deployment.targetHost = "192.168.122.200";
+machines.vm0.deployment.targetHost = { address = "primary4"; };
+machines.vm0.deployment.targetHost = { tags = [ "deploy" ]; };
+```
+
+Rules:
+
+- A selector resolves exactly one node-scope address; multiple matches are an error listing
+  candidates.
+- The address must belong to the node being deployed (not another node and not a cluster
+  address).
+- Cluster/VIP addresses are not valid node deployment targets because they can move between
+  nodes; use a literal hostname/IP for an explicit external/bastion alias instead.
+- Future VM/container deployment backends that deploy through a host define their own explicit
+  host/proxy target rather than letting a machine's `targetHost` select another node.
+- `targetHost = null` means no remote deployment target.
 
 ## References and `nodeAddress` providers
 
@@ -199,7 +240,8 @@ convention because one address belongs to one subnet family.
   declarations from multiple membership blocks and standalone roots are merged into one node
   provider view.
 - Standalone addresses resolve under `network.addresses.<addressType>`; the network field is
-  absent/null and no prefix is derived.
+  absent/null, network linking does not run, and a manual `prefixLength` (if provided) is
+  preserved.
 - Address view is built lazily from the current stage. Providers never read
   `clusterConfig.network.addresses` or service roles/endpoints.
 - Resolution is strict: every declared address resolves exactly once; missing/extra names and
@@ -215,7 +257,7 @@ clusterConfig.clusters.lab.machines.node1.network.addresses.ipv4.primary = {
   input = "eth0";
   network = "lan4";
   address = "192.168.122.200";
-  prefixLength = 24; # derived from subnet network (absent for standalone)
+  prefixLength = 24; # derived from subnet network, or manual for standalone
   tags = [ "web" ];
   intents.visibility = "cluster";
 };
