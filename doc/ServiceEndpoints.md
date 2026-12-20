@@ -1,9 +1,10 @@
 # Service Endpoints
 
-> **Status:** implemented through Phase 6. Endpoint types, exposure, serving-node
-> resolution, targets, binds, dependency bindings, name aggregation, name-provider
-> filters, and the DNS/hosts consumer are implemented. The endpoint model replaces the
-> removed `serviceAddresses` surface; unfinished Vault is archived.
+> **Status:** target design for Phase 8 of the [migration plan](NetworkModelMigrationPlan.md)
+> (built on the Phase 6 endpoint/name implementation). The target model uses typed addresses
+> (`ipv4`/`ipv6`, network membership), `ipFamily`, family-map targets/binds, and per-address-type
+> local validation. Implementation is pending Phase 8; this document is authoritative for that
+> phase.
 
 An **endpoint** is the addressable surface a service offers. Endpoints serve several purposes:
 
@@ -682,7 +683,9 @@ let
   host =
     if target ? hostname then target.hostname
     else if target ? name && target.name != null then target.name
-    else if builtins.isAttrs target.address then target.address.ipv4.address
+    else if target ? addresses && builtins.isAttrs target.addresses && (target.addresses.ipv4 or null) != null
+      then target.addresses.ipv4.address
+    else if target ? address && builtins.isAttrs target.address then target.address.address
     else target.address;
 in
 {
@@ -692,118 +695,138 @@ in
 ```
 
 A `hostname` producer contributes `{ hostname; port; }`. An external address contributes
-`{ address; port; }`. An `ip` producer contributes the full resolved address object plus
-`port` and an optional `name`.
+`{ address; port; }`. An internal `ip` producer contributes one target with
+`addresses = { ipv4 = <resolved address> | null; ipv6 = <resolved address> | null; }`, plus
+`port` and an optional `name`. Each resolved address is single-family and carries its concrete
+address type/network metadata.
 
 Dependencies are lookups into the exposed catalogue. They do not participate in endpoint
 resolution, so two services may require each other without creating an evaluation cycle.
 
 ## Address and bind selectors
 
-After [serving nodes](#serving-nodes-and-role-affinity) are determined, two selectors answer two
-different questions and are evaluated independently. Both live inside `ip` settings.
+After [serving nodes](#serving-nodes-and-role-affinity) are determined, the `ip` endpoint
+resolves its target and listener per serving node. The endpoint type accepts the registered
+address types `ipv4` and `ipv6`.
+
+**`ipFamily` — which address types participate:**
+
+```nix
+ipFamily = "any" | "ipv4" | "ipv6"; # default "any"
+```
+
+`ipFamily` is an endpoint-level option owned by the built-in `ip` type. It applies to both
+target address resolution and bind resolution so they cannot contradict each other:
+
+- `"any"` allows both address types if addresses/targets exist;
+- `"ipv4"` or `"ipv6"` restricts both target and bind resolution to that address type,
+- `bind = "any"` with `ipFamily = "ipv4"` normalizes only `ipv4` and leaves `ipv6 = null`.
 
 **`address` — what consumers connect to:**
 
 ```nix
-address = { node = "primary"; };
-address = { node = { tags = [ "svc" ]; }; };
+address = { node = "primary4"; };
+address = { node = { tags = [ "web" ]; }; };
 address = { cluster = "vip"; };
 address = { cluster = { tags = [ "api" ]; }; };
 ```
 
 - Exactly one of `node` or `cluster` is set.
-- A node selector resolves one address per serving node.
-- A cluster selector resolves exactly one cluster address.
-- Both support an explicit address name or a tag selector.
-- Tag selectors require all listed tags to match.
-- Zero or multiple matches are errors.
+- A name selector resolves exactly one address (one concrete address type).
+- A tag selector resolves matching addresses allowed by the `ipFamily` filter, requiring **at
+  most one address per accepted address type** and **at least one address overall**.
+  - tag matches one `ipv4` = one-family endpoint;
+  - tag matches one `ipv4` and one `ipv6` = dual-family endpoint;
+  - tag matches two addresses of one address type = error naming that type and candidates;
+  - tag matches nothing = error.
+- Both selectors support an explicit address name or tag selector.
+- A node selector resolves one address map per serving node. A cluster selector resolves one
+  target for the cluster regardless of `servingRoles`; roles still restrict bind/serving nodes.
+- Target address maps contain exactly one resolved single-family address per selected type; missing
+  permitted types are `null`.
 
 A node `address` selector is evaluated only on serving nodes. A cluster `address` selector
-produces one cluster target regardless of `servingRoles`; roles still limit which serving nodes
-bind the listener.
+produces one cluster target; roles still limit which serving nodes bind the listener.
 
 **`bind` — what the serving node configures:**
 
 ```nix
-bind = "any";                    # wildcard
+bind = "any";                    # wildcard for permitted address types
 bind = "loopback";
-bind = { address = "primary"; }; # local address by name
-bind = { tags = [ "svc" ]; };    # exactly one local address with all tags
+bind = { address = "primary4"; }; # local address by name (one address type)
+bind = { tags = [ "web" ]; };    # at most one local address per permitted address type
 ```
 
-`bind` is a declaration. For `ip`, its resolver resolves it independently on every serving
-node into a normalized listener binding at `servingNodes.<node>.bind`:
+`bind` never selects a cluster address, never selects a node target, and never creates targets.
+An explicit address/tag selector on a serving node must resolve to at least one local address,
+with at most one per address type; zero or multiple matches within a type are errors. `bind`
+is evaluated independently per serving node and constrained by `ipFamily`.
+
+`bind` resolves into the normalized listener map consumed by services:
 
 ```nix
-bind = {
+servingNodes.<node>.bind = {
   mode = "any" | "loopback" | "address";
   ipv4 = { address = "..."; } | null;
   ipv6 = { address = "..."; } | null;
 };
 ```
 
-The declaration is mapped to the resolved value as follows:
-
-| Declaration | `mode` | `bind.ipv4.address` | `bind.ipv6.address` |
+| Declaration | `mode` | `ipv4.address` | `ipv6.address` |
 | --- | --- | --- | --- |
-| `"any"` | `"any"` | `0.0.0.0` | `::` |
-| `"loopback"` | `"loopback"` | `127.0.0.1` | `::1` |
-| address name or tag selector | `"address"` | selected IPv4 address, or `null` | selected IPv6 address, or `null` |
+| `"any"` | `"any"` | `0.0.0.0` if IPv4 permitted | `::` if IPv6 permitted |
+| `"loopback"` | `"loopback"` | `127.0.0.1` if IPv4 permitted | `::1` if IPv6 permitted |
+| explicit address/tag selection | `"address"` | selected IPv4, or `null` | selected IPv6, or `null` |
 
-The endpoint resolver performs this normalization; service implementations do not parse the
-`"any"` and `"loopback"` declaration strings. `mode` preserves the semantic choice for services
-that need to map it to their own syntax (for example `*`, an empty host, or socket activation).
-`ipv4` and `ipv6` are literal per-family listener addresses without routing prefixes; a service
-chooses the family or families it listens on. `0.0.0.0` covers IPv4 only; an IPv6 or dual-stack
-service uses `bind.ipv6.address` (`::`) or opens listeners for both families. Wildcard and
-loopback are listener semantics, not node addresses, so they are not added to
-`network.addresses`. See
+`mode` preserves the semantic declaration for services that map it to their own syntax. The
+family addresses are literal listener addresses without routing prefixes. Wildcard and loopback
+are listener semantics, not cluster addresses; they are not added to `network.addresses`. See
 [D68](Decisions.md#d68-resolved-binds-normalize-wildcard-and-loopback-to-family-addresses).
-
-`{ address = ... }` and `{ tags = ... }` are alternatives; tags are a conjunction. Bind never
-selects a cluster address, never selects a node, and never creates targets. A name or tag
-selector must match exactly one local address on every serving node; a missing or ambiguous
-match is an error. These checks run in the built-in `ip` resolver. The framework does not
-inspect `servingNodes.<node>.bind` for extension endpoint types; each type owns its node data.
 
 | Endpoint | Declaration `bind` default |
 | --- | --- |
-| `ip` with a node `address` selector | the same node address |
+| `ip` with a node `address` selector | the same selected target address set (all permitted types) |
 | `ip` with a cluster `address` selector | **required** |
 | `hostname` | `"any"`; declaration-only; only `"any"` or `"loopback"` |
 | `unix` | no bind; the path is the socket |
 | extension type | type-defined; arbitrary `nodeData` |
 
-Defaulting to the endpoint's address is deliberately specific: a service listens on the
-address it advertises, not on every interface, unless it asks for `"any"`. For a cluster
-address there is no safe default, because a VIP exists only on one node; the service must
-state whether it binds a node address or a wildcard.
+Defaulting a node endpoint to its selected target addresses means a dual-stack endpoint binds
+both selected addresses (one per address type). A cluster address has no safe default because
+a VIP is owned by one or more nodes; the service states whether it binds node addresses or a
+wildcard.
 
-**One bind per serving node.** An endpoint selects one address per serving node. Several
-serving nodes mean several per-node binds, not several bind addresses on one node.
-`bind = "any"` is a wildcard over all local addresses, not a list of selected addresses. A
-service that needs multiple listeners or multiple bound addresses declares multiple endpoints.
+**One bind map per serving node.** An endpoint resolves at most one address per permitted
+address type per serving node. `bind = "any"` is a wildcard, not a list of discrete listeners;
+a service that needs additional listeners or addresses declares additional endpoints.
 
-**Local targets constrain bind.** After targets and bind resolve, a local target requires a
-local bind that covers it, per serving node:
+**Local targets constrain bind per address type.** Every selected local target address requires
+a matching bind entry of the same address type on that node:
 
-| Target visibility | Allowed bind |
+| Target address visibility | Required bind for that address type |
 | --- | --- |
-| `loopback` | the loopback address or `"loopback"` |
-| `node` | the same node address (the default) |
-| `cluster`, `site`, `public` | any valid bind |
+| `loopback` | the loopback address for that type, or `"loopback"` (which covers both permitted types) |
+| `node` | the same node address/type (the default) |
+| `cluster`, `site`, `public` | any valid bind for that type |
 
-`"any"` on a local target, a different address, or `"loopback"` on a `node` target is an
-error. Mixed local and non-local targets on one node are errors because one bind cannot
-satisfy both. The check applies only when visibility is explicitly local and is performed by
-the built-in `ip` resolver. See
-[D29](Decisions.md#d29-local-target-visibility-constrains-bind).
+Examples:
+
+- A dual-stack node target (IPv4 + IPv6, visibility `node`) requires both selected addresses in
+  bind; binding only IPv4 errors for the IPv6 target.
+- `bind = "loopback"` covers both permitted loopback families; an explicit single-family
+  loopback address covers only that family.
+- `bind = "any"` is invalid for a local `node` or `loopback` target.
+- A selected group mixing local and non-local target visibility is rejected because one listener
+  map cannot consistently satisfy both; select addresses with one visibility or declare separate
+  endpoints.
+
+The check is performed by the built-in `ip` resolver. Local visibility is explicit intent, not
+reachability; see [D29](Decisions.md#d29-local-target-visibility-constrains-bind).
 
 **Endpoint visibility may exceed target visibility.** A public endpoint backed by a
 cluster-only address through a proxy, NAT, or load balancer is valid. The model does not error
-and does not shrink the endpoint visibility. Name providers use the endpoint visibility, and
-the user is responsible for making the name resolve to a reachable target.
+and does not shrink endpoint visibility. Name providers use endpoint visibility; the user makes
+the name resolve to a reachable target.
 
 ## Name types
 
@@ -905,7 +928,7 @@ names = {
       aliasOf = null;
       managed = true;
       visibility = "cluster";
-      addresses = [ <target address object> ];
+      addresses = [ <typed resolved target address> ];
     };
 
     "k8s-api.lab.example.com" = {
@@ -914,7 +937,7 @@ names = {
       aliasOf = "api.kubernetes.lab.example.com";
       managed = true;
       visibility = "cluster";
-      addresses = [ <target address object> ];
+      addresses = [ <typed resolved target address> ];
     };
   };
 };
@@ -931,7 +954,7 @@ network.names.dns."api.kubernetes.lab.example.com" = {
   managed = true;
   visibility = "cluster";
   endpoints = [ <full resolved endpoint object> ];
-  addresses = [ <target address object> ];
+  addresses = [ <typed resolved target address> ];
   aliases = [ "k8s-api.lab.example.com" ];
   aliasOf = null;
 };
@@ -947,8 +970,9 @@ entries.
   realized once from its own entry.
 - `visibility` is the **minimum** across contributing endpoints.
 - `endpoints` contains full resolved endpoint objects.
-- `addresses` contains the endpoints’ **target addresses**, never `servingNodes.<node>.bind`
-  values. Unmanaged `hostname` names have `addresses = [ ]`.
+- `addresses` contains the endpoints’ **target addresses**, flattened from each target's
+  `addresses` map, never `servingNodes.<node>.bind` values. Entries are single-family typed
+  resolved addresses. Unmanaged `hostname` names have `addresses = [ ]`.
 - A managed and unmanaged endpoint claiming the same FQDN is a conflict.
 - External dependency bindings are not aggregated.
 
@@ -963,16 +987,19 @@ the declaration, the serving nodes, and the resolved addresses, names, or type-s
 
 | Type | Target contents |
 | --- | --- |
-| `ip` | full resolved address object, optional derived name, port |
+| `ip` | one target per node/cluster with `addresses = { ipv4 = <resolved address> | null; ipv6 = ... }`, optional name, port |
 | `hostname` | literal hostname, port |
 | `unix` | node name, path |
 | extension type | type-defined |
 
-- Member targets come from a node `address` selector, one per serving node.
+- Member targets come from a node `address` selector, one per serving node, with all selected
+  address types collected in its `addresses` map.
 - Shared targets come from a cluster `address` selector and are not filtered by `servingRoles`.
+- A target keeps one logical target per serving node/cluster even when it contains an IPv4 and
+  an IPv6 address; families are not split into separate targets.
 - `hostname` endpoints always have exactly one target; their serving nodes come from service
   selection and `servingRoles`.
-- A node without the referenced address is an error naming the node and the address.
+- A node without a matching address type is an error naming the node, selector, and address type.
 - **An endpoint without a resolvable target is an error.** A wildcard bind is not a target.
 - `targets` is always a list. The number of targets follows the address selector and
   serving-node set. List order is not semantic.
@@ -1031,16 +1058,21 @@ clusterConfig.clusters.lab.network.endpoints.kubernetes.ip.api = {
   port = 6443;
   protocol = "tcp";
 
+  ipFamily = "any";
   targets = [
     {
       node = "cp1";
-      address = {
-        provider = "interface";
-        input = "eth0";
-        ipv4 = { address = "10.0.0.100"; prefixLength = 24; };
+      addresses = {
+        ipv4 = {
+          provider = "interface";
+          input = "eth0";
+          network = "lan4";
+          address = "10.0.0.100";
+          prefixLength = 24;
+          intents.visibility = "cluster";
+          tags = [ "api" ];
+        };
         ipv6 = null;
-        intents.visibility = "cluster";
-        tags = [ "api" ];
       };
       name = "api.kubernetes.lab.example.com";
       port = 6443;
@@ -1055,7 +1087,7 @@ clusterConfig.clusters.lab.network.endpoints.kubernetes.ip.api = {
         aliasOf = null;
         managed = true;
         visibility = "cluster";
-        addresses = [ <target address object> ];
+        addresses = [ <typed resolved target address> ];
       };
       "k8s-api.lab.example.com" = {
         canonical = false;
@@ -1063,7 +1095,7 @@ clusterConfig.clusters.lab.network.endpoints.kubernetes.ip.api = {
         aliasOf = "api.kubernetes.lab.example.com";
         managed = true;
         visibility = "cluster";
-        addresses = [ <target address object> ];
+        addresses = [ <typed resolved target address> ];
       };
     };
   };
@@ -1071,7 +1103,7 @@ clusterConfig.clusters.lab.network.endpoints.kubernetes.ip.api = {
 ```
 
 A resolved `hostname` endpoint has the same common fields, `hostname`/`aliases`/`bind`/`port`,
-a target list, a serving-node map with one normalized `bind` entry per serving node, and:
+a target list, a serving-node map with one normalized `bind` map per serving node, and:
 
 ```nix
 names = {
@@ -1241,7 +1273,9 @@ let
   host =
     if target ? hostname then target.hostname
     else if target ? name && target.name != null then target.name
-    else if builtins.isAttrs target.address then target.address.ipv4.address
+    else if target ? addresses && builtins.isAttrs target.addresses && (target.addresses.ipv4 or null) != null
+      then target.addresses.ipv4.address
+    else if target ? address && builtins.isAttrs target.address then target.address.address
     else target.address;
 in
 {

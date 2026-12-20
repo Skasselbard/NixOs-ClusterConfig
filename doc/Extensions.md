@@ -177,58 +177,52 @@ such as `certificates.generate` are supported. See
 
 ### 3. Address Types (`extensions.addressTypes`)
 
-Register a new address type. The type name is the key under
-`extensions.addressTypes` and the resolved path `network.addresses.<type>`. Built-in `ip` uses
-the same mechanism.
+Register an address type. Built-ins are `ipv4` and `ipv6`. The type name is the key under `extensions.addressTypes` and
+the resolved path `network.addresses.<addressType>`.
 
-An address type owns the resolved payload schema and its validation. It may also expose
-declaration options that providers of that type reuse when the user writes a literal payload.
-The framework owns the common metadata fields `provider`, `input`, `tags`, and `intents`.
+An address type declares its placement rules, payload schema and validation:
 
 ```nix
 {
-  config.extensions.addressTypes.ip = {
-    description = "IPv4 and IPv6 addresses.";
-    declarationOptions = { ... };  # optional provider-facing options
-    resolvedOptions = { ... };     # closed resolved payload
+  config.extensions.addressTypes.ipv4 = {
+    description = "IPv4 address.";
+    placements = [ "network" "standalone" ];
+    declarationOptions = { address = ...; };
+    resolvedOptions = { address = ...; };
     validate = { providerName, name, payload }: ...;
   };
 }
 ```
 
-Built-in address types are normal cluster-config modules under
-`clusterConfigModules.addressTypes`. `clusterConfigModules.addressTypes.default` contains
-`ip`, and `clusterConfigModules.addressProviders.default` imports that bundle. A deployment
-that imports an individual provider module must also import the address type module its
-`type` references.
+`placements` is a list of allowed declaration locations:
+
+- `"network"` — address declared inside a node/cluster network membership; network type supplies
+  family/prefix validation;
+- `"standalone"` — address declared outside memberships under `network.<addressType>...`
+  (external or network-independent);
+- both for IP types; `["standalone"]` for node-local types such as a Unix socket; `["network"]`
+  for a future network-only type.
+
+Built-in address types are normal cluster modules under `clusterConfigModules.addressTypes`.
+`clusterConfigModules.addressTypes.default` contains `ipv4` and `ipv6`, and
+`clusterConfigModules.addressProviders.default` imports that bundle.
 
 ### 4. Address Providers (`extensions.addressProviders`)
 
-Register a new address provider. Built-in providers use the same mechanism; they are not a
-privileged registry. The provider name is both the key under
-`extensions.addressProviders` and the declaration path `network.<provider>`. Registering the
-same provider name twice is an error. If a deployment omits a built-in module, another provider
-with the same name can replace it.
+Register an address provider. Built-ins use the same mechanism; the provider name is the key
+under `extensions.addressProviders` and the declaration name inside a membership or standalone
+address-type root. Registering the same provider name twice is an error.
 
-Built-in providers are normal cluster-config modules under
-`clusterConfigModules.addressProviders`. The bundle is included in
-`clusterConfigModules.default`; a deployment can omit the default module and import individual
-providers or replacement modules instead.
-
-A provider declares its address `type`, node and/or cluster scopes, options, node modules,
-resolvers, and packages. `type` must reference a registered address type. Provider names must
-not collide with the framework namespaces `network.addresses`, `network.endpoints`,
-`network.names`, or `network.nameProviders`. See
-[Address Providers](AddressProviders.md#writing-an-address-provider).
-
-Provider `packages` live at the provider root and use the same package declaration contract as
-service packages. They are exposed under `<cluster>.<provider>.<package>` and indexed with kind
-`addressProvider`.
+A provider declares supported concrete `addressTypes`, node/cluster scopes, input options,
+address options, node modules, and resolvers. A network-bound provider declaration lives inside
+`network.networks.<name>.<provider>...`; a standalone declaration lives under
+`network.<addressType>.<provider>...`. Provider names inside blocks must not collide with the
+block's options; framework namespaces at `network` root are reserved.
 
 ```nix
 {
   config.extensions.addressProviders.myProvider = {
-    type = "ip";
+    addressTypes = [ "ipv4" "ipv6" ];
     node = { ... };
     cluster = { ... };
 
@@ -240,11 +234,40 @@ service packages. They are exposed under `<cluster>.<provider>.<package>` and in
 }
 ```
 
-Provider declarations stay in `config.domain...network.<provider>`. They are not copied into
-the resolved `clusterConfig...network` views. A provider's `node.modules` are copied into a
-node only when that node declares at least one input for the provider.
+Provider declarations stay under `config.domain...network`; they are not copied into resolved
+views. Provider modules are copied into a node only when that node declares an input for the
+provider in a membership or standalone root.
 
-### 5. Service Definitions (`extensions.clusterServices`)
+### 5. Network Types (`extensions.networkTypes`)
+
+Register a network type. Built-in `subnet` is a normal registration. A network type declares:
+
+- `addressTypes` — a list of registered `extensions.addressTypes` names it can contain; every
+  listed type must be loaded as a cluster-config module, and each network instance chooses
+  exactly one of them;
+- declaration/resolved payload options (for `subnet`: `addressType`, `cidr`, `gateways`, `routes`);
+- `validate` for the network payload and `validateAddress` for member containment/type check;
+- optional network capabilities such as gateways/routes; other network types may omit routes.
+
+```nix
+{
+  config.extensions.networkTypes.subnet = {
+    description = "IPv4 or IPv6 subnet.";
+    addressTypes = [ "ipv4" "ipv6" ]; # each network picks one
+    declarationOptions = { ... };
+    resolvedOptions = { ... };
+    validate = { name, payload }: ...;
+    validateAddress = { network, address }: ...;
+  };
+}
+```
+
+Network declarations are type-first under `network.networks.<type>.<name>`; node membership is
+`network.networks.<name>` and includes provider declarations and membership route overrides.
+Network names are unique within a cluster across types. Address types do not reference network
+types directly; they declare only `placements`, keeping the dependency one-way.
+
+### 6. Service Definitions (`extensions.clusterServices`)
 
 Register new cluster services. See [Cluster Services](ClusterServices.md) for a detailed guide.
 Service definitions may also register endpoint catalogues under
@@ -265,7 +288,7 @@ A service becomes a name provider by setting
 }
 ```
 
-### 6. Endpoint Types (`extensions.endpointTypes`)
+### 7. Endpoint Types (`extensions.endpointTypes`)
 
 Register a new endpoint type. Built-in `ip`, `hostname`, and `unix` use the same mechanism.
 An endpoint type defines an `expose` schema, a `dependency` schema, and a resolver. See
@@ -274,7 +297,9 @@ An endpoint type defines an `expose` schema, a `dependency` schema, and a resolv
 Built-in endpoint types are normal cluster-config modules under
 `clusterConfigModules.endpointTypes`; `clusterConfigModules.endpointTypes.default`
 contains `ip`, `hostname`, and `unix` and is included in
-`clusterConfigModules.default`.
+`clusterConfigModules.default`. An endpoint type that consumes typed addresses may declare
+`addressTypes = [ ... ]` (registered `extensions.addressTypes` names); built-in `ip` supports
+`[ "ipv4" "ipv6" ]` and exposes `ipFamily` to restrict both target and bind resolution.
 
 ```nix
 {
@@ -307,7 +332,7 @@ the framework validates only its keys and creates empty entries for omitted node
 may return an optional `visibility` fallback; an explicit endpoint `intents.visibility` wins,
 and the framework uses `"cluster"` when neither is set.
 
-### 7. Name Types (`extensions.nameTypes`)
+### 8. Name Types (`extensions.nameTypes`)
 
 Register a name type. Built-in `dns` defines the final flat entry schema and optional endpoint
 and node declaration schemas. A name type must define `entry.options`; endpoint and node
@@ -363,7 +388,7 @@ options are optional. Entries are flat in `network.names.<nameType>`. The framew
 `null` endpoint schema does not disable endpoint names, while a `null` node schema disables
 the node declaration path. All entries are normalized against `entry.options`.
 
-### 8. Transformations (`extensions.transformations`)
+### 9. Transformations (`extensions.transformations`)
 
 Add custom transformation functions that run at specific stages of the evaluation pipeline. Each transformation is a function `clusterConfig -> clusterConfig` rewriting the cluster config. For scenarios where the previous extension points are insufficient.
 
@@ -402,10 +427,11 @@ Many extension closures (packages, late config) receive a `{ clusterConfig }` ar
 - `clusterConfig.clusters.<name>.vms.<name>` — VM info (name, fqdn, ips, config, services, host, backend, etc.)
 - `clusterConfig.clusters.<name>.nodes.<name>` — unified node info — contains **both** machines and VMs
 - `clusterConfig.clusters.<name>.services.<name>` — service info with resolved selectors and roles
-- `clusterConfig.clusters.<name>.network.addresses.<type>.<name>` — resolved cluster-scope addresses
-- `clusterConfig.clusters.<name>.machines.<name>.network.addresses.<type>.<name>` — resolved node-scope addresses for a machine
-- `clusterConfig.clusters.<name>.vms.<name>.network.addresses.<type>.<name>` — resolved node-scope addresses for a VM
-- `clusterConfig.clusters.<name>.nodes.<name>.network.addresses.<type>.<name>` — resolved node-scope addresses for either node kind
+- `clusterConfig.clusters.<name>.network.networks.<name>` — resolved cluster networks (with `type`, `addressType`, payload)
+- `clusterConfig.clusters.<name>.network.addresses.<addressType>.<name>` — resolved cluster-scope addresses (typed: `ipv4`/`ipv6` or extension type)
+- `clusterConfig.clusters.<name>.machines.<name>.network.addresses.<addressType>.<name>` — resolved node-scope addresses for a machine
+- `clusterConfig.clusters.<name>.vms.<name>.network.addresses.<addressType>.<name>` — resolved node-scope addresses for a VM
+- `clusterConfig.clusters.<name>.nodes.<name>.network.addresses.<addressType>.<name>` — resolved node-scope addresses for either node kind
 - `clusterConfig.clusters.<name>.network.endpoints.<service>.<type>.<name>` — resolved endpoint catalogue
 - `clusterConfig.clusters.<name>.network.names.<nameType>.<fqdn>` — resolved name aggregate
 - `clusterConfig.clusters.<name>.network.nameProviders.<service>` — read-only name-provider view with filtered managed names

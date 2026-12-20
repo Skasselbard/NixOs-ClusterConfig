@@ -2,14 +2,14 @@
 
 > **Status:** active migration sequencing document. This file records sequencing and
 > temporary implementation decisions; it does not override the permanent design docs.
-> After Phase 10 it is moved to `archive/provenance/NetworkModelMigrationPlan.md` and
+> After Phase 11 it is moved to `archive/provenance/NetworkModelMigrationPlan.md` and
 > marked non-authoritative for provenance.
 >
-> **Scope:** migrate ClusterConfig from the legacy address model to the address,
-> endpoint, and name model described in `AddressProviders.md`, `NodeAddresses.md`,
-> `ServiceEndpoints.md`, `NameProviders.md`, `Routes.md`, and the relevant decisions in
-> `Decisions.md`. `ClusterNetworks.md` remains deferred and is not an implementation
-> phase.
+> **Scope:** migrate ClusterConfig from the legacy address model to the address, network,
+> subnet, endpoint, name, and route model described in `AddressProviders.md`,
+> `NodeAddresses.md`, `ClusterNetworks.md`, `ServiceEndpoints.md`, `NameProviders.md`,
+> `Routes.md`, and the relevant decisions in `Decisions.md`. Phase 8 implements network
+> types/subnets, typed addresses, membership, and network-type-owned routes.
 
 ## Agent instructions
 
@@ -46,7 +46,9 @@ AI agents implementing this plan must follow these rules:
 
 ## Fixed decisions for this migration
 
-These decisions are already accepted:
+These decisions are already accepted. The route/cluster-network bullets below record the
+original migration baseline; Phase 8 supersedes the Phase 7 route/cluster-network surface
+(see Phase 8).
 
 - User declarations and the resolved views are separate.
 - The resolved view contains cluster-level and node-level resolved data. The cluster view is
@@ -85,7 +87,7 @@ These decisions are already accepted:
   more precisely.
 - `resolveAddress` returns the target provider's `resolve` result for the selected
   address.
-- `ClusterNetworks.md` remains deferred.
+- `ClusterNetworks.md` remains deferred in the original migration baseline; Phase 8 implements and supersedes that deferral.
 - Routes are framework-owned (`network.routes`), not an address provider. A gateway is the
   next hop of a default route, so there is no separate gateway concept.
 - A route's `via` is exactly one of a literal IP, `{ address = <name>; }`, or
@@ -147,7 +149,21 @@ do not alter existing behaviour outside the new feature:
   routes under systemd-networkd;
 - add `routes` and `networks` to `reservedProviderNames` in `src/validation.nix` in Phase 7;
 - **not** add any route-related field to the address-provider contract;
-- add the built-in `node-exporter` cluster service in Phase 8;
+- in Phase 8, replace the Phase 7 route/network declaration surface and the single `ip`
+  address type with the network-type/subnet model:
+  - split built-in address types into `ipv4` and `ipv6` with `placements`;
+  - add `extensions.networkTypes`, with `subnet` as the built-in network type and route/gateway
+    ownership delegated to the network type;
+  - move address-provider declarations into node network memberships
+    (`network.networks.<name>.<provider>...`) and standalone address-type roots
+    (`network.<addressType>.<provider>...`);
+  - replace framework-global route declarations with subnet network-type routes, membership
+    route overrides, and a low-level node `hostRoutes` escape hatch;
+  - add typed address selection, `ipFamily`, multi-family endpoint target/bind maps, and typed
+    name/DNS aggregation;
+  - remove the old `ip` payload, `network.routes` cluster/node model, and minimal
+    `network.networks` prefix-set model without compatibility shims;
+- add the built-in `node-exporter` cluster service in Phase 9;
 
 Anything not listed here, or any change to existing framework behaviour caused by
 these additions, must be reported and approved first. In particular, changing
@@ -1013,10 +1029,10 @@ Every deprecated symbol must be removed, replaced, or explicitly assigned to a l
 | `serviceAddresses` | Vault, legacy options | endpoints | Phase 6 |
 | `clusterlib.ip.*` | Vault examples, old options examples | address providers/endpoints | Phase 6 |
 | `customEntries` | Vault examples | `services.dns.records` | Phase 6 |
-| `node.ips` | Kubernetes; no longer DNS | `network.addresses` | Phase 9 |
-| `get.ips` | `node.ips` | new node address view or removed | Phase 9 |
-| `get.interface.*` | `get.ips` | removed with `get.ips` | Phase 9 |
-| `virtualIps` | Kubernetes | keepalived address provider | Phase 9 |
+| `node.ips` | Kubernetes; no longer DNS | `network.addresses` | Phase 10 |
+| `get.ips` | `node.ips` | new node address view or removed | Phase 10 |
+| `get.interface.*` | `get.ips` | removed with `get.ips` | Phase 10 |
+| `virtualIps` | Kubernetes | keepalived address provider | Phase 10 |
 
 Add an allowlisted search that excludes `archive/`, generated results, and historical
 decision text:
@@ -1048,7 +1064,7 @@ rg -n --glob '!archive/**' --glob '!**/result/**' \
 - No active source or example exposes or consumes `clusterlib.ip.*`.
 - Vault code and examples are clearly archived as unfinished, not presented as
   completed.
-- Kubernetes retains its own `virtualIps` surface until Phase 9.
+- Kubernetes retains its own `virtualIps` surface until Phase 10.
 - Searches pass when `archive/` and historical `Decisions.md` text are excluded.
 - `nix flake check` passes for the active tree.
 
@@ -1060,6 +1076,12 @@ check`, and `tests/tooling.sh` pass.
 
 
 ## Phase 7 — Routes and gateways
+
+> **Superseded in part:** The route declaration surface and minimal cluster-network model
+> in this phase are replaced by Phase 8's network-type/subnet model. The route realization
+> engine, ownership marker, safety guards, readiness gate, and IPv6 verification remain
+> reusable. The old `network.routes` cluster/node surface and `network.networks` minimal
+> prefix-set surface are removed in Phase 8, with no compatibility shim.
 
 **Goal:** give the network model a first-class route concept, specified and documented before
 implementation, so the examples can teach forwarding without inventing NixOS-level wiring.
@@ -1329,7 +1351,7 @@ NAT and resolvers remain out of scope.
       rejected; a rejected `options` key names the phase that will add it.
 - [x] Run `nix flake check --no-build` and `./tests/tooling.sh`.
 
-7c — corrections found while planning Phase 8 (D12):
+7c — corrections found while planning Phase 9 (D12):
 
 - [x] Branch the readiness gate on whether a route states a device: a stated device gates on
       the device existing, an omitted device gates on on-link resolvability (D63).
@@ -1376,7 +1398,185 @@ NAT and resolvers remain out of scope.
 - The phase does not claim internet access works; NAT and resolvers remain outstanding.
 - `ClusterNetworks.md` remains deferred, keeps its open questions, and gains the named-prefix note.
 
-## Phase 8 — Example curriculum review and implementation
+## Phase 8 — Network types, subnets, and membership model
+
+**Goal:** replace the Phase 7 route/cluster-network model and the single `ip` address type
+with the network-type/subnet model documented in `ClusterNetworks.md`, `NodeAddresses.md`,
+`AddressProviders.md`, `Routes.md`, `ServiceEndpoints.md`, and `NameProviders.md`. This is a
+breaking redesign; this is the initial implementation branch, so no compatibility shims are
+kept.
+
+**Starting point:** Phase 7 routes and cluster networks are implemented in the current
+branch, but the design review found that a gateway is not a cluster address, that a subnet is
+the natural L3 network unit, and that address family/prefix belong to the network, not the
+address. The docs have been updated first to the target model. Implementation starts here.
+
+### Questions and answers
+
+1. **What is a subnet and a network type?**
+   A subnet is a network type with one CIDR and one address type. Network types are registered
+   under `extensions.networkTypes`; a network instance declares exactly one address type chosen
+   from the type's registered `addressTypes` list. Built-in `subnet` accepts `ipv4` and `ipv6`.
+   Network types own their declaration/resolved payload and membership validation.
+   **Decided by:** design review, carried into Phase 8. **Date:** 2026-12-19.
+
+2. **How are address types split and placed?**
+   Split `ip` into `ipv4` and `ipv6`, each with a single-address payload and no prefix or family
+   wrapper. Address types declare `placements = [ "network" "standalone" ] | [ "network" ] |
+   [ "standalone" ]`. `ipv4`/`ipv6` allow both placements; a standalone address type such as a
+   Unix socket allows only `standalone`. A network-bound address infers type and prefix from the
+   network; a standalone address has no network and requires explicit address-type placement via
+   the `network.<addressType>` root.
+   **Decided by:** design review, carried into Phase 8. **Date:** 2026-12-19.
+
+3. **Where are node interfaces and provider declarations written?**
+   Inside node network memberships for network-bound addresses:
+   `machines.<n>.network.networks.<name>.<provider>.<input>.addresses.<address>`.
+   The membership block is the node's attachment to the network, including route overrides.
+   Address declarations outside memberships live under the address-type root:
+   `machines.<n>.network.<addressType>.<provider>...` and are standalone/external. The same
+   placement rule applies at cluster scope. Provider declarations from multiple memberships are
+   merged per node/provider/input; shared input options must agree and address names remain
+   unique per node across all placements.
+   **Decided by:** design review, carried into Phase 8. **Date:** 2026-12-19.
+
+4. **How are routes and gateways owned?**
+   Routes are a network-type property, not a framework-global cluster option. The built-in
+   `subnet` type owns `gateways`, `routes`, destination expansion, and route-family validation.
+   The framework keeps a reusable route-realization engine (unit, ownership `proto`, scoped
+   flush, readiness gate, failure isolation, quoted arguments, guards). Node-local special
+   cases use a separate low-level `network.hostRoutes` escape hatch with literal/device/offlink
+   forms; it is not part of the network-type model. Per-node membership overrides can disable or
+   patch inherited network routes (`routes.<name> = null` or a route patch).
+   **Decided by:** design review, carried into Phase 8. **Date:** 2026-12-19.
+
+5. **How do endpoints select and bind multiple address types?**
+   The `ip` endpoint accepts address types `ipv4` and/or `ipv6`; `ipFamily = "any" | "ipv4" |
+   "ipv6"` (default `"any"`) constrains both target and bind resolution. A name selector
+   resolves one address; a tag selector resolves at most one address per accepted address type
+   and at least one overall. One target remains per serving node/cluster; the target carries
+   `addresses = { ipv4 = <resolved address> | null; ipv6 = ... }` (Option A). Bind normalizes
+   to the same family map. D29 local-target validation is per address type: every local target
+   address must be covered by a matching bind. Names aggregate typed addresses; DNS emits A for
+   `ipv4` and AAAA for `ipv6`.
+   **Decided by:** design review, carried into Phase 8. **Date:** 2026-12-19.
+
+6. **How do external addresses and references work?**
+   Standalone addresses are structural external addresses under `network.<addressType>`; no
+   reserved `"external"` string is needed. `reference` must stay in the same network as its
+   target and inherits the target network when omitted; `nodeAddress` preserves the network.
+   Configured host-interface addresses belong to subnet networks; truly external addresses are
+   for unconfigured/VIP/endpoint/known use. A provider that configures an interface rejects an
+   external address unless a local/host network supplies its prefix.
+   **Decided by:** design review, carried into Phase 8. **Date:** 2026-12-19.
+
+7. **Are old APIs kept?**
+   No. The old single `ip` payload (`ipv4`/`ipv6` wrappers and address-level prefix), old
+   cluster/node `network.routes`, old minimal `network.networks` prefix sets, and old reserved
+   provider-name root model are removed or superseded. Docs are authoritative; implementation
+   breaks them directly.
+   **Decided by:** project direction (pre-publication initial branch), carried into Phase 8.
+   **Date:** 2026-12-19.
+
+8. **Can keepalived VIPs be gateway definitions?**
+   Yes, explicitly: a gateway can use a literal `ip`, a same-network address name, or a same-
+   network tag selector, resolved per node against node and cluster addresses in that network.
+   A keepalived VIP is a valid gateway reference when the owning service actually forwards
+   traffic; the framework does not enable forwarding/NAT or verify router health.
+   **Decided by:** design review, carried into Phase 8. **Date:** 2026-12-19.
+
+### Design snapshot
+
+```nix
+# cluster network declaration
+clusters.example.network.networks.subnet.lan = {
+  addressType = "ipv4";
+  cidr = "192.168.122.0/24";
+
+  gateways = {
+    default = { ip = "192.168.122.1"; };
+    router = { address = "router-vip"; };
+    backup = { tags = [ "uplink-router" ]; };
+  };
+
+  routes = {
+    default      = { destination = "0.0.0.0/0"; gateway = "default"; };
+    default-backup = { destination = "0.0.0.0/0"; gateway = "backup"; metric = 200; };
+    storage      = { destination = { network = "storage"; }; gateway = "default"; };
+  };
+};
+
+# node membership: address providers and route overrides
+machines.vm0.network.networks.lan = {
+  interface.eth0.addresses.primary = { address = "192.168.122.200"; };
+  routes.default = null;
+};
+
+machines.vm0.network.networks.lan6 = {
+  interface.eth0.addresses.primary6 = { address = "fd00:1234::200"; };
+};
+
+# standalone/external address (no network)
+machines.vm0.network.ipv4.known.addresses.management = {
+  address = "10.0.0.50";
+};
+
+# low-level node-local escape hatch
+machines.vm0.network.hostRoutes.offlink = {
+  destination = "203.0.113.0/24";
+  via = { ip = "198.51.100.1"; device = "eth0"; };
+};
+```
+
+### Tasks
+
+- [x] Update design docs first: `ClusterNetworks.md`, `NodeAddresses.md`, `AddressProviders.md`,
+      `Routes.md`, `ServiceEndpoints.md`, `NameProviders.md`, `Extensions.md`, `Decisions.md`.
+- [ ] Add `extensions.addressTypes` split/placements and built-in `ipv4`/`ipv6` types; remove
+      the single `ip` payload schema and address-level prefixLength.
+- [ ] Add `extensions.networkTypes` registry with registered-address-type validation, `subnet`
+      built-in type, declaration/resolved options, `validateAddress`, and route/gateway schema.
+- [ ] Implement cluster `network.networks.<type>.<name>` and node `network.networks.<name>`
+      membership declarations, provider declaration flattening/merging across memberships, and
+      standalone `network.<addressType>.<provider>...` roots.
+- [ ] Update address providers to concrete address types (`ipv4`/`ipv6`), membership placement,
+      network-derived prefix/family, same-network alias rules, and provider validation.
+- [ ] Implement subnet network type gateways (literal/address/tags, per-node resolution) and
+      subnet routes (destinations, family, metrics, multipath, realization on members).
+- [ ] Adapt existing route realization engine and guards; add membership route overrides and
+      the low-level `network.hostRoutes` escape hatch; remove old cluster/node `network.routes`.
+- [ ] Update `ip` endpoint type for accepted address types, `ipFamily`, multi-address tag
+      selection, family-map targets/binds, and per-type D29 validation.
+- [ ] Update name aggregation and DNS provider for typed addresses, A/AAAA emission, and
+      multi-family names.
+- [ ] Migrate active examples/tests and add focused evaluation tests for all new rules; keep the
+      tree evaluable at the end of the phase.
+- [ ] Run `nix flake check` and `./tests/tooling.sh`.
+
+### Exit criteria
+
+- No single `ip` address-type wrapper, address-level family/prefix, old `network.routes`, or old
+  minimal `network.networks` surface remains.
+- Network types and address types are separated correctly, one address type per network instance,
+  and placement rules are enforced.
+- Provider declarations under memberships and standalone type roots resolve and merge correctly.
+- Subnet gateways/routes, membership overrides, and node `hostRoutes` realize correctly; old
+  route safety guarantees remain (D46, D51, D52, D56, D58, D59, D66, D67).
+- `ip` endpoints and names support single/dual-family resolution, `ipFamily`, typed target/bind
+  maps, and per-type local validation.
+- No compatibility shims remain; tests and active examples evaluate.
+- Phase 9 then repeats the example-curriculum review/validation against this new surface.
+
+**Status:** started — target design docs are updated; implementation is pending in this phase.
+
+## Phase 9 — Example curriculum review and implementation
+
+> **Post-Phase-8 repeat required:** This phase was originally planned and completed against the
+> Phase 7 route/network model. Phase 8 replaces that declaration surface with network types,
+> typed addresses, memberships, subnet routes, and the node host-route escape hatch. The
+> curriculum review and per-example validation tasks below must be repeated against the Phase 8
+> APIs; references to the old `network.routes` model in this phase are historical until that
+> repeat is completed.
 
 **Goal:** review the implemented feature set against the example set, define a
 progressive learning path, update existing examples one by one, and add the missing
@@ -1399,7 +1599,7 @@ high-availability addresses, then service-specific platforms and VMs.
 5. What should the new active example 06 teach: address declarations, provider
    selection, and keepalived/HA behavior?
 6. Which examples remain blocked by later service migrations? Example 07 waits for
-   Phase 9.
+   Phase 10.
 7. What per-example evaluation and README checks are required?
 8. Which example index, links, status notes, and screenshots/diagrams need updating?
 
@@ -1410,43 +1610,43 @@ high-availability addresses, then service-specific platforms and VMs.
    Kubernetes (07, legacy), VMs (08). Only in tests: address types/providers, endpoints,
    targets/binds/dependencies/visibility, names/aliases/name providers, keepalived. No
    user-facing example: address declarations, endpoints, names, HA, routes.
-   **Decided by:** Phase 7 investigation, carried into Phase 8.
+   **Decided by:** Phase 7 investigation, carried into Phase 9.
    **Date:** 2026-12-10.
 2. **Answer:** It matches cluster growth, with one correction: example 01 must make its DNS
    claim true, and 05/06 fill the service-networking and HA gap. The address story also
    progresses: static NixOS module (01–04) → `inference` (adopt it) → `interface`/`known`
    (declare it in the cluster config) → `keepalived` (HA) → `routes` (forwarding).
-   **Decided by:** Phase 7 investigation, carried into Phase 8.
+   **Decided by:** Phase 7 investigation, carried into Phase 9.
    **Date:** 2026-12-10.
 3. **Answer:** Keep 01–04 and 08 and update all of them; keep 07 but add a README and defer
    its migration; no merges are needed; nothing else needs archiving.
-   **Decided by:** Phase 7 investigation, carried into Phase 8.
+   **Decided by:** Phase 7 investigation, carried into Phase 9.
    **Date:** 2026-12-10.
 4. **Answer:** The built-in `node-exporter` service exposes an `ip` endpoint on port 9100;
    node names with aliases; managed names versus `services.dns.records`; what replaces
    manual `/etc/hosts` wiring.
-   **Decided by:** Phase 7 investigation, carried into Phase 8.
+   **Decided by:** Phase 7 investigation, carried into Phase 9.
    **Date:** 2026-12-10.
 5. **Answer:** `interface`/`known` for declared addresses, `inference` for adopted ones,
    `reference`/`nodeAddress` aliases, a `keepalived` VIP with a cluster-address endpoint and
    `bind`, `match`/`bridge` where they fit, and `network.routes` with a literal next hop, a
    named address, a tag selector, a `via.device` off-link gateway, a link-scope route, and a
    named cluster-network destination.
-   **Decided by:** Phase 7 investigation, carried into Phase 8.
+   **Decided by:** Phase 7 investigation, carried into Phase 9.
    **Date:** 2026-12-10.
-6. **Answer:** Example 07 waits for Phase 9 and the certificate gate.
-   **Decided by:** Phase 7 investigation, carried into Phase 8.
+6. **Answer:** Example 07 waits for Phase 10 and the certificate gate.
+   **Decided by:** Phase 7 investigation, carried into Phase 9.
    **Date:** 2026-12-10.
 7. **Answer:** Evaluate every `nixosConfigurations` entry to `drvPath`; assert the expected
    `networking.extraHosts`, `network.names`, `network.endpoints`, and the realized route set on
    the route unit; assert no duplicate interface addresses; require the README to match
    behaviour; require no legacy APIs. Routes are asserted through the route unit, not through
    `networking.interfaces`, and an example must not claim internet access works.
-   **Decided by:** Phase 7 investigation, carried into Phase 8.
+   **Decided by:** Phase 7 investigation, carried into Phase 9.
    **Date:** 2026-12-10.
 8. **Answer:** `examples/readme.md` progression and archived-Vault note; the 04→05 link; a
    new 07 README; the 01 DNS comment; the `Readme.md` module table gains `node-exporter`.
-   **Decided by:** Phase 7 investigation, carried into Phase 8.
+   **Decided by:** Phase 7 investigation, carried into Phase 9.
    **Date:** 2026-12-10.
 
 ### Baseline
@@ -1503,7 +1703,7 @@ evaluation instead.
   bridge interface, a route would fit.
 - **D11 — Examples 01–05 keep `networking.defaultGateway`.** Only example 06 replaces it.
 - **D12 — The F6/F7/F8 fixes are Phase 7 corrections, done first.** They are framework bugs
-  found while planning Phase 8, not example edits. They are recorded here because example 06
+  found while planning Phase 9, not example edits. They are recorded here because example 06
   depends on them.
 - **D13 — A literal next hop is the `ip` field on the `via` attrset.** The bare string form
   stays as shorthand for it. `address` keeps its meaning as an address entry name, consistent
@@ -1526,7 +1726,7 @@ evaluation instead.
 5. **Example 04 links to an archived example.** `examples/04-secretDeployment/readme.md`
    points at `../05-vault-raftCluster/readme.md`, which no longer exists.
 6. **Example 07 has no README and cannot be deep-evaluated.** It gets a README stating it is
-   deferred to Phase 9 and is not re-tested; do not force its toplevel.
+   deferred to Phase 10 and is not re-tested; do not force its toplevel.
 7. **Per-example validation command must be defined.** `nix flake check` cannot be used per
    example; use a `nixosConfigurations` toplevel evaluation instead.
 8. **A route-unit default silently takes over a NixOS default gateway.** `ip route replace`
@@ -1562,7 +1762,7 @@ Recorded matrix of implemented features and example coverage:
 | DNS/hosts provisioning | 01–04, 08 (configured, emits nothing) | yes | broken claim |
 | routes / gateways / cluster networks | none | yes | example 06 (D6) |
 | keepalived/VIP | 07 (legacy `virtualIps`) | yes | new example 06 |
-| Kubernetes | 07 (legacy, no README) | yes | Phase 9 |
+| Kubernetes | 07 (legacy, no README) | yes | Phase 10 |
 | VMs | 08 | yes | — |
 
 The matrix identifies duplicate coverage, stale examples, and features that need a new
@@ -1594,7 +1794,7 @@ Review each active example individually:
 - archive it if it is unfinished or redundant;
 - add a README for example 07.
 
-Examples 01–04 and 08 are updated in this phase. Example 07 is updated in Phase 9
+Examples 01–04 and 08 are updated in this phase. Example 07 is updated in Phase 10
 because it depends on Kubernetes and the certificate gate.
 
 ### New active examples
@@ -1695,7 +1895,7 @@ Each active example must:
 - [x] Add active example 06 for addresses, providers, HA, and routes, following the
       eight-step progression and dropping the NixOS gateway (D6, D7, D8).
 - [x] Add a README for example 07 and mark its Kubernetes/address migration as
-      deferred to Phase 9.
+      deferred to Phase 10.
 - [x] Validate each active example independently.
 - [x] Stop after the first implementation pass and report for directional review
       before testing.
@@ -1721,7 +1921,7 @@ migration.
 
 ### Entry condition
 
-Phase 8 is complete and Phase 9 has not started.
+Phase 9 is complete and Phase 10 has not started.
 
 ### Review scope
 
@@ -1734,7 +1934,7 @@ Phase 8 is complete and Phase 9 has not started.
 
 ### Required decision
 
-Record exactly one outcome in this plan before starting Phase 9:
+Record exactly one outcome in this plan before starting Phase 10:
 
 1. **Proceed as-is:** certificate generation is adequate for the Kubernetes migration.
 2. **Separate refactor:** certificate generation needs changes; pause this migration
@@ -1744,20 +1944,20 @@ Record exactly one outcome in this plan before starting Phase 9:
 ### Rule
 
 Do not refactor certificate generation as part of this migration plan. If the review
-selects option 2, Phase 9 stays blocked until the separate refactor is complete and the
+selects option 2, Phase 10 stays blocked until the separate refactor is complete and the
 plan is updated.
 
 ### Exit criteria
 
 - The review is recorded with a named decision.
 - No certificate refactor changes are included in the migration diff.
-- Phase 9 has an explicit approved starting point.
+- Phase 10 has an explicit approved starting point.
 
 
-## Phase 9 — Kubernetes/keepalived migration
+## Phase 10 — Kubernetes/keepalived migration
 
 **Goal:** migrate Kubernetes and its keepalived integration to the endpoint/address
-model and update example 07. Phase 9 must not start unless the certificate gate has an
+model and update example 07. Phase 10 must not start unless the certificate gate has an
 approved decision.
 
 ### Questions to answer before coding
@@ -1796,7 +1996,7 @@ approved decision.
   reflected.
 - Focused tests and `nix flake check` pass.
 
-## Phase 10 — Archive the migration plan
+## Phase 11 — Archive the migration plan
 
 **Goal:** preserve this migration record for provenance and remove it from the
 authoritative documentation tree. Do not delete it.
@@ -1823,7 +2023,7 @@ authoritative documentation tree. Do not delete it.
 - The unfinished Vault material is separately marked and not mixed with provenanced
   completed work.
 
-## Phase 11 — Final documentation-vs-implementation audit
+## Phase 12 — Final documentation-vs-implementation audit
 
 **Goal:** verify every active document and example against the finished
 implementation. This is the final phase.
@@ -1879,7 +2079,7 @@ Expected results:
 
 - no matches in active `src`, `tests`, or `examples` except explicitly approved
   current APIs;
-- `virtualIps` absent after Phase 9;
+- `virtualIps` absent after Phase 10;
 - legacy terms allowed only in historical `Decisions.md` text and `archive/`;
 - no active docs reference the archived migration plan as instructions.
 

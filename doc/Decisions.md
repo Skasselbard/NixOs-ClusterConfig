@@ -50,7 +50,7 @@ This document records design decisions that are not obvious from the code, in pa
 **Consequences:**
 
 - `machineOption` reads the **initial** configuration. Options that are only added later — by service modules, or by the `clusterConfig` injected for the final evaluation — are not visible to selectors. This is inherent to the staged build: a service cannot select nodes based on its own effects.
-- `clusterTransformations` no longer populate `node.services`; `moduleTransformations` do. See [Extensions](Extensions.md#8-transformations-extensionstransformations).
+- `clusterTransformations` no longer populate `node.services`; `moduleTransformations` do. See [Extensions](Extensions.md#9-transformations-extensionstransformations).
 - Prefer `filters.nodeOption` for declared data: it has no stage restrictions and does not need a node evaluation. `machineOption` forces every node's initial configuration up to the queried path, which costs a few hundred milliseconds per node.
 - Selection stays a single-direction relation: nodes are selected for services, never services for nodes. See [D1](#d1-service-level-tags-are-not-supported).
 
@@ -831,6 +831,10 @@ type” statement without an implementation.
 
 ## D39: Routes are framework-owned, not an address provider
 
+> **Phase 8 refinement:** The framework still owns route realization and safety, but the **route
+> declaration schema** is owned by network types such as `subnet`; there is no global
+> `network.routes` config surface. See D69-D75.
+
 **Decision:** routes are declared at `network.routes.<name>` at node and cluster scope. They are
 not an address provider, not a provider input, and not a second provider registry. A gateway is
 not a separate concept; it is the next hop of a default route (`0.0.0.0/0` or `::/0`).
@@ -881,7 +885,7 @@ device that contradicts the next hop.
 
 - `network.routes.<name>.dev` does not exist.
 - `via = { device = <name>; };` with no next hop is a link-scope route.
-- See [Routes](Routes.md#the-device-belongs-to-the-next-hop).
+- See [Routes](Routes.md#node-local-route-escape-hatch).
 
 ## D41: Devices are named, never tagged and never inferred
 
@@ -911,7 +915,7 @@ address tags. Both were reviewed and rejected.
 - No address provider gains a `device` field. See [D45](#d45-routes-add-no-field-to-the-address-provider-contract).
 - The user must know device names.
 - The device is stated only for an off-link next hop, an ambiguous prefix, or a link-scope route.
-- See [Routes](Routes.md#the-device-belongs-to-the-next-hop).
+- See [Routes](Routes.md#node-local-route-escape-hatch).
 
 ## D42: `onlink` is derived, never declared
 
@@ -937,9 +941,13 @@ device required for onlink".
 - The framework reads the device's prefixes from the resolved address view or from
   `config.networking.interfaces`; the latter is safe because the realization writes a unit, not
   the option.
-- See [Routes](Routes.md#onlink-is-derived-never-declared).
+- See [Routes](Routes.md#node-local-route-escape-hatch).
 
 ## D43: Cluster routes are inherited by the nodes that can realize them
+
+> **Superseded by Phase 8:** Routes are network-type properties; binding is by network
+> membership and per-membership overrides, not by a cluster route whose `via` selector happens
+> to resolve. See D72.
 
 **Decision:** a cluster-scope route is inherited by every node whose `via` selector resolves. A
 node without a matching address does not get the route and does not fail. A cluster-scope route
@@ -986,7 +994,7 @@ does not work: two routes for the same destination with the same metric are refu
 - An ambiguous tag selector is an error listing the candidates, suggesting `device`.
 - `via` and `nexthops` are mutually exclusive.
 - `nexthops` entries accept the same `via` forms plus `metric` and `weight`.
-- See [Routes](Routes.md#load-sharing-and-several-uplinks).
+- See [Routes](Routes.md#subnet-gateways-and-routes).
 
 ## D45: Routes add no field to the address-provider contract
 
@@ -1043,9 +1051,13 @@ replace`, ordered like `networking.localCommands`. The framework never writes
 - On networkd the framework sets `ManageForeignRoutes = false`, because networkd otherwise
   removes routes it did not configure.
 - `metric` works on networkd here, unlike the nixpkgs option.
-- See [Routes](Routes.md#realization).
+- See [Routes](Routes.md#realization-and-safety).
 
 ## D47: A cluster name is not a route destination, a cluster network is
+
+> **Superseded by Phase 8:** The minimal prefix-set `network.networks` model is replaced by the
+> `extensions.networkTypes`/`subnet` model. A route destination is a subnet network reference or
+> CIDR of the same address type. See D69-D72.
 
 **Decision:** `destination` is a CIDR or `{ network = <name|{tags}>; }` naming a **cluster
 network**. A bare cluster name is not a destination. A cluster network is a named set of prefixes
@@ -1075,6 +1087,10 @@ by name.
 
 ## D48: Cross-cluster next hops are supported
 
+> **Superseded for Phase 8:** The subnet network route model uses gateways declared in the
+> same network; arbitrary cross-cluster `via.cluster` selectors are not part of this phase. A
+> cross-cluster next hop must be declared as a gateway/address in the relevant network.
+
 **Decision:** `via` accepts an optional `cluster` qualifier on `{ address }` and `{ tags }`.
 `cluster` defaults to the node's own cluster.
 
@@ -1093,7 +1109,7 @@ literal address, on the assumption that address resolution is per cluster.
 
 - No literal is needed for a cross-cluster next hop.
 - Selector rules are unchanged: exactly one match, no fallback.
-- See [Routes](Routes.md#cross-cluster-next-hops).
+- See [Routes](Routes.md#subnet-gateways-and-routes).
 
 ## D49: A route does not provide internet access
 
@@ -1139,7 +1155,7 @@ not as a way to reach the internet.
 
 - It is valid and useful, and documented for what it does.
 - It is node-scope only, because it has no next hop to select nodes by.
-- See [Routes](Routes.md#the-device-belongs-to-the-next-hop).
+- See [Routes](Routes.md#node-local-route-escape-hatch).
 
 ## D51: A faulty route must not cost a node its connectivity
 
@@ -1169,7 +1185,7 @@ followed by a failure can leave the node with **no** default route at all.
 - A next hop that never becomes reachable is reported as unreachable, not as a config error.
 - The unit's exit status reflects "some route failed", not "the unit is broken".
 - Tests must cover: one bad route does not prevent the default route or later routes.
-- See [Routes](Routes.md#a-faulty-route-must-not-take-the-default-route-with-it).
+- See [Routes](Routes.md#realization-and-safety).
 
 ## D52: The framework owns exactly its own routes, marked by a private `proto`
 
@@ -1199,7 +1215,7 @@ routes it does not own.
 - Routes are created, updated, replaced, and deleted precisely.
 - A renamed declaration is cleaned up on the next activation.
 - The marker never appears in user-facing configuration.
-- See [Routes](Routes.md#ownership-the-framework-manages-exactly-its-own-routes).
+- See [Routes](Routes.md#realization-and-safety).
 
 ## D53: `nexthops` entries are `via` forms directly
 
@@ -1220,9 +1236,13 @@ twice.
 
 - `nexthops = [ "192.168.122.1" { address = "gw2"; } ]`.
 - Each entry follows the same rules as `via`, including the optional `device`.
-- See [Routes](Routes.md#load-sharing-and-several-uplinks).
+- See [Routes](Routes.md#subnet-gateways-and-routes).
 
 ## D54: A cluster route may not state a device
+
+> **Superseded by Phase 8:** Network routes use subnet gateways and are node-independent by
+> construction; device/off-link/link-scope routes are confined to the node-local `hostRoutes`
+> escape hatch. See D72.
 
 **Decision:** a cluster-scope route must not use `via.device`. A route that needs a device is
 declared at node scope.
@@ -1242,7 +1262,7 @@ nodes.
 
 - `via.device` at cluster scope is a validation error.
 - This completes the list of node-scope-only forms: literal `via`, link-scope route, `via.device`.
-- See [Routes](Routes.md#cluster-routes).
+- See [Routes](Routes.md#network-membership-binding).
 
 ## D55: `table` ships with `rules` in a later policy-routing phase
 
@@ -1268,7 +1288,7 @@ that also adds `ip rule` support.
 
 - `table` is rejected in this phase and documented as deferred.
 - A later phase must add `rules` and disable `ManageForeignRoutingPolicyRules`.
-- See [Routes](Routes.md#table-and-policy-routing-are-deferred).
+- See [Routes](Routes.md#what-routes-do-not-do).
 
 ## D56: Route values are never spliced into the realization script
 
@@ -1297,7 +1317,7 @@ device name is a plain Nix string, so `device = "eth0; touch /x";` is a valid de
   values match `[A-Za-z0-9_.:/@%+-]*`.
 - Whitespace, quotes, `;`, `&`, `|`, `` ` ``, `$`, `<`, and `>` are rejected.
 - A test must prove that an injected device name or option value cannot execute a command.
-- See [Routes](Routes.md#security).
+- See [Routes](Routes.md#realization-and-safety).
 
 ## D57: The readiness gate tests on-link resolvability, not resolvability
 
@@ -1321,7 +1341,7 @@ traversing a gateway. A next hop that resolves only through a gateway is off-lin
 
 - A next hop that never becomes on-link is reported as unreachable, not as a config error.
 - The gate no longer depends on whether a default route happens to exist.
-- See [Routes](Routes.md#a-faulty-route-must-not-take-the-default-route-with-it).
+- See [Routes](Routes.md#realization-and-safety).
 
 ## D58: A route may not capture the node's own connected prefixes
 
@@ -1343,7 +1363,7 @@ happily overwrite a kernel connected route.
 
 - The error names the connected prefix that would be shadowed.
 - An explicit opt-in exists for the rare intentional case.
-- See [Routes](Routes.md#a-route-cannot-capture-the-nodes-own-connectivity).
+- See [Routes](Routes.md#realization-and-safety).
 
 ## D59: Two routes for the same destination and metric are rejected
 
@@ -1364,7 +1384,7 @@ naming both declarations.
 
 - The error names both declarations and the shared destination.
 - Distinct metrics remain the supported way to express preference.
-- See [Routes](Routes.md#a-route-cannot-capture-the-nodes-own-connectivity).
+- See [Routes](Routes.md#realization-and-safety).
 
 ## D60: `options` is an allowlist, not free-form
 
@@ -1387,7 +1407,7 @@ naming both declarations.
 - Allowed keys: `scope`, `src`, `mtu`, `advmss`, `initcwnd`, `initrwnd`, `hoplimit`, `congctl`,
   `quickack`.
 - An unknown key is rejected by name, and the error points at the phase that will add it.
-- See [Routes](Routes.md#options-is-an-allowlist).
+- See [Routes](Routes.md#route-fields-and-validation).
 
 ## D61: `type` is restricted to `unicast`
 
@@ -1408,7 +1428,7 @@ blackhole/unreachable/prohibit families.
 
 - Any other value is rejected.
 - The remaining types are deferred until there is a concrete use case and a documented warning.
-- See [Routes](Routes.md#type-is-restricted-to-unicast).
+- See [Routes](Routes.md#route-fields-and-validation).
 
 ## D62: IPv6 is unverified until the off-link path is proven
 
@@ -1432,7 +1452,7 @@ parsed destination (`ip route` versus `ip -6 route`), and the off-link `via.devi
 
 - The family is selected explicitly from the destination.
 - IPv6 is marked unverified in the backend table until a probe proves the off-link path.
-- See [Routes](Routes.md#backends).
+- See [Routes](Routes.md#realization-and-safety).
 
 ## D63: The readiness gate branches on whether a route states a device
 
@@ -1457,7 +1477,7 @@ one form the model exists to express.
 
 - The off-link feature is usable again.
 - A route gated out now sets `failed=1`, so the unit reports the failure instead of exiting 0.
-- See [Routes](Routes.md#a-faulty-route-must-not-take-the-default-route-with-it).
+- See [Routes](Routes.md#realization-and-safety).
 
 ## D64: The readiness gate retries within a bounded window
 
@@ -1488,7 +1508,7 @@ against the per-interface address units, so it can run before the address exists
 - A node can rely on the route unit for its default route.
 - A next hop that never becomes reachable is reported as unreachable, not as a configuration
   error.
-- See [Routes](Routes.md#a-faulty-route-must-not-take-the-default-route-with-it).
+- See [Routes](Routes.md#realization-and-safety).
 
 ## D65: A literal next hop is the `ip` field on `via`
 
@@ -1522,7 +1542,7 @@ case that needs a device.
 - A literal IP written into `address` errors with a hint pointing at `ip`; a name written into `ip`
   errors with a hint pointing at `address`.
 - `nexthops` entries accept the same forms.
-- See [Routes](Routes.md#the-device-belongs-to-the-next-hop).
+- See [Routes](Routes.md#node-local-route-escape-hatch).
 
 ## D66: A framework default route may not coexist with a NixOS default gateway
 
@@ -1547,7 +1567,7 @@ default route silently replaces a NixOS `networking.defaultGateway`.
 - Keep one mechanism per destination: remove the NixOS gateway, or declare a non-default route.
 - The guard runs as a node assertion so it can read the NixOS gateway options; reading them does
   not recurse because the route module writes only `systemd.services`.
-- See [Routes](Routes.md#a-framework-default-route-must-not-silently-replace-a-nixos-gateway).
+- See [Routes](Routes.md#realization-and-safety).
 
 ## D67: IPv6 off-link is verified
 
@@ -1567,9 +1587,13 @@ default route silently replaces a NixOS `networking.defaultGateway`.
 **Consequences:**
 
 - D62 is superseded.
-- See [Routes](Routes.md#backends).
+- See [Routes](Routes.md#realization-and-safety).
 
 ## D68: Resolved binds normalize wildcard and loopback to family addresses
+
+> **Extended by Phase 8:** Bind still normalizes to a family map, but address types are now
+> concrete `ipv4`/`ipv6` types, `ipFamily` constrains both target and bind, and explicit tag
+> selection returns at most one address per allowed address type. See D73.
 
 **Decision:** built-in `ip` and `hostname` endpoints resolve the per-node bind to:
 
@@ -1614,3 +1638,174 @@ vocabulary.
   extension types that expose a bind should follow the same convention.
 - The declaration `bind` is still present in the resolved endpoint for inspection; per-node
   values are authoritative under `servingNodes`.
+
+## D69: Address types are split into `ipv4` and `ipv6` with placements
+
+**Decision:** The single built-in `ip` address type is replaced by separate `ipv4` and `ipv6`
+address types. Each address declaration is single-family and has no declaration-level
+`ipv4`/`ipv6` wrapper or `prefixLength`; network membership supplies family/prefix validation.
+Address types declare allowed declaration locations with `placements = [ "network" "standalone" ]`
+(IP types allow both; `placements = [ "standalone" ]` covers node-local/network-independent types
+such as Unix sockets; a future type may allow only `network`).
+
+**Reasoning:**
+
+- One IP address belongs to one subnet and one address family; carrying both families in one
+  address leaf duplicated the subnet model and allowed family/prefix contradictions.
+- A split type keeps address payloads closed, makes provider concrete-type validation explicit,
+  and is consistent with one-address-type-per-network.
+- `placements` expresses the two declaration locations structurally and avoids mixed
+  booleans/three-state naming.
+
+**Consequences:**
+
+- Dual-stack nodes declare separate addresses in separate networks (for example `lan4` and
+  `lan6`) and separate names/addresses.
+- Endpoint types declare which concrete address types they accept; the built-in `ip` endpoint
+  accepts `ipv4`/`ipv6`.
+- Standalone addresses live under `network.<addressType>...` and are external/network-independent.
+- References and `nodeAddress` preserve the concrete address type/network.
+- Declarations cannot express a v6 payload in a v4 subnet or a conflicting prefix length.
+
+## D70: Network types are extensions; one address type per network instance
+
+**Decision:** Add `extensions.networkTypes` alongside the other extension registries. A network
+type declares an `addressTypes` list of registered address-type names, its declaration/resolved
+schema, membership/payload validation, and optional capabilities such as gateways/routes. Each
+network instance chooses exactly one `addressType` from that list. Built-in `subnet` is a
+network type with one CIDR; `network.networks.<type>.<name>` declares cluster networks and
+`network.networks.<name>` declares node membership. Network names are cluster-unique across
+types.
+
+**Reasoning:**
+
+- A subnet is the L3 prefix/address-family unit; mixing address families in one network makes
+  prefix, gateway and route-family validation ambiguous. Dual-stack is two networks.
+- Network types consuming address types (one-way) avoids circular dependencies; address types
+  only declare `placements`, not a particular network type.
+- The network type owns its payload and capability; not all networks need routes or gateways.
+
+**Consequences:**
+
+- An unloaded/invalid address type in `networkTypes.<type>.addressTypes` is an error naming the
+  missing type and loaded types.
+- Network route/gateway schema is owned by the network type (`subnet`), not by a framework-global
+  route config.
+- A node membership block contains provider declarations and route overrides; membership exists
+  even without an address for DHCP/SLAAC/route-only nodes.
+
+## D71: Address providers live in network memberships or standalone address-type roots
+
+**Decision:** Network-bound address-provider declarations live inside the node membership block
+`network.networks.<name>.<provider>...`; address type/family/prefix are inferred from the
+network's type. Standalone addresses live under `network.<addressType>.<provider>...` and have no
+network membership. Provider declarations from multiple memberships/standalone roots are
+flattened and merged per node/provider/input; shared input options must agree and address names
+remain unique per node across all placements.
+
+**Consequences:**
+
+- The node membership block is the attachment point for interfaces/addresses and route policy.
+- Provider names no longer collide at the network root; they live inside memberships or address
+  type roots. Address type names are reserved at the network root and validated against
+  framework namespaces.
+- Configured host-interface addresses require a subnet network for prefix derivation; external
+  known/VIP/endpoint addresses may be standalone.
+- `reference` stays in the same network; `nodeAddress` preserves the source network/type.
+
+## D72: Routes are network-type properties; node host routes are a separate escape hatch
+
+**Decision:** The framework does not define a global `network.routes` cluster/node config. The
+built-in `subnet` network type owns `gateways` and `routes`, resolves them per node, and realizes
+them on member nodes. The framework owns a reusable route-realization engine and safety guards.
+Node memberships can disable (`null`) or shallow-patch inherited routes. Genuinely host-local
+special routes use a separate node-only `network.hostRoutes` escape hatch with literal/device/
+off-link/link-scope forms.
+
+**Reasoning:**
+
+- Routes and gateways depend on local subnet reachability; the subnet/network type is the right
+owner.
+- Membership binding is explicit and avoids selector-based cluster-route inheritance.
+- Host-local exceptions remain possible without leaking device/off-link concepts into the
+  cluster network abstraction.
+- The Phase 7 realization engine, ownership marker, readiness gate, failure isolation, and guards
+  remain reusable unchanged in substance.
+
+**Consequences:**
+
+- Network gateways can be literal IPs or same-network address/tag selectors; keepalived VIPs can
+  be gateways when a router service forwards traffic.
+- Gateway resolution is per node; missing gateway/route/gateway family/type errors are explicit.
+- A node in multiple networks with default routes must disable/patch one; duplicate guards run
+  across inherited and host routes.
+- Old cluster/node `network.routes`, selector inheritance, and cross-cluster `via.cluster`
+  surface are removed.
+
+## D73: `ip` endpoints select typed addresses and use family-map targets/binds
+
+**Decision:** The built-in `ip` endpoint accepts `ipv4`/`ipv6` address types and exposes
+`ipFamily = "any" | "ipv4" | "ipv6"` (default `any`) affecting both target and bind resolution.
+Name selectors resolve one address/type; tag selectors resolve at most one address per accepted
+address type and at least one overall. One logical target per serving node/cluster carries
+`addresses = { ipv4 = <resolved address> | null; ipv6 = ... }` (Option A). Bind normalizes to the
+same family map, with `mode = "any" | "loopback" | "address"`; defaults for node targets bind all
+selected target addresses. D29 local constraints are applied per selected target address/type.
+
+**Consequences:**
+
+- Dual-stack endpoints remain one endpoint/target/name; services read `target.addresses.ipv4` and
+  `bind.ipv4.address` with `ipv6` symmetric/null when absent.
+- Tag selection adding a new family can expand an endpoint to dual-stack; `ipFamily` restricts it
+  explicitly.
+- Every local target address must be covered by a matching bind type; `"any"` is invalid for
+  local node/loopback targets; mixed local/non-local selection is rejected.
+- `bind = "any"` with `ipFamily = "ipv4"` emits only `ipv4`.
+
+## D74: Names aggregate typed addresses; DNS emits A/AAAA
+
+**Decision:** Name entries carry `addresses` as a list of typed single-family resolved addresses.
+A name may aggregate both `ipv4` and `ipv6`. DNS emits A for `ipv4` and AAAA for `ipv6`; dual-
+stack names emit both. Name providers declare/filter supported address types explicitly; no
+provider may fabricate a different type, and an entry with no supported address type is omitted/
+not provided.
+
+**Consequences:**
+
+- Dual-stack endpoint names resolve to both A and AAAA records (or hosts lines for `simple-dns`).
+- Same-name contributions across address types are additive; same-type conflicts remain errors.
+- Node-name selection uses all eligible typed node addresses excluding `loopback`/`node`
+  visibility.
+
+## D75: External addresses are standalone; aliases stay in the same network
+
+**Decision:** There is no reserved `"external"` network string in the structural model.
+Addresses declared outside network memberships are standalone/external under the address-type
+root `network.<addressType>...`. A configured interface address that needs a prefix must belong
+to a subnet network instead. `reference` aliases must stay in the same network (or both
+standalone), inherit the target network when omitted, and target concrete providers one level
+deep. `nodeAddress` preserves the source network and concrete type.
+
+**Consequences:**
+
+- External VIP/cloud/load-balancer/endpoint-only addresses can exist without a cluster subnet.
+- Addresses cannot silently join a network via a reference or alias.
+- Standalone addresses have no derived prefix and no network route membership.
+
+## D76: Gateways may reference same-network addresses, including router VIPs
+
+**Decision:** A `subnet` gateway may be a literal host IP inside the subnet CIDR, a named address
+in the same network, or a tag selector over addresses in the same network. Address/tag selectors
+resolve per node against node and cluster addresses of that network, requiring exactly one
+matching address; a missing match is an error on a member using the route unless overridden.
+Gateway references cannot point to standalone/external addresses or another network. A keepalived
+VIP can be referenced as a gateway when a router service actually forwards traffic.
+
+**Consequences:**
+
+- Per-node router addresses and shared HA router VIPs are both expressible without making a
+  gateway a service cluster address.
+- The framework does not enable forwarding/NAT/firewall or verify gateway health; forwarding is
+  the router service's responsibility.
+- Route family must match the subnet address type; IPv4 gateways/routes live on IPv4 subnets,
+  IPv6 on IPv6 subnets.

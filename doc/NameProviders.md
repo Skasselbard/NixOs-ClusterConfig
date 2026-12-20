@@ -1,9 +1,9 @@
 # Name Providers
 
-> **Status:** design implemented through Phase 5. Name types, endpoint and node
-> name aggregation, `network.names`/`network.nameProviders`, and the built-in
-> `simple-dns` name provider are implemented. Broader cluster networks are
-> deferred; see [Cluster Networks](ClusterNetworks.md).
+> **Status:** target design for Phase 8 of the [migration plan](NetworkModelMigrationPlan.md),
+> built on the implemented Phase 5 name model. Addresses are now typed (`ipv4`/`ipv6`, single
+> family) and name aggregates carry typed resolved addresses; DNS emits A/AAAA accordingly.
+> Implementation is pending Phase 8. See [Cluster Networks](ClusterNetworks.md).
 
 Addresses answer “which IP does this node have”. Names answer “what is this thing called, and
 who makes that name resolvable”. They are separate concerns: a name may exist for a node whose
@@ -18,9 +18,9 @@ Names matter for three reasons:
   DHCP/DDNS.
 
 This document is for cluster users who customize names and for authors of name providers.
-Service implementers only need the endpoint result: an `ip` target carries an optional `name`,
-while a `hostname` target carries `hostname`; see
-[Service Endpoints](ServiceEndpoints.md#resolved-targets).
+Service implementers only need the endpoint result: an `ip` target carries an optional `name`
+and an `addresses` map keyed by concrete address type (`ipv4`/`ipv6`), while a `hostname` target
+carries `hostname`; see [Service Endpoints](ServiceEndpoints.md#resolved-targets).
 
 ## Lifecycle
 
@@ -67,7 +67,7 @@ names = {
       aliasOf = null;
       managed = true;
       visibility = "cluster";
-      addresses = [ <target address object> ];
+      addresses = [ <typed resolved target address> ];
     };
 
     "k8s-api.lab.example.com" = {
@@ -76,7 +76,7 @@ names = {
       aliasOf = "api.kubernetes.lab.example.com";
       managed = true;
       visibility = "cluster";
-      addresses = [ <target address object> ];
+      addresses = [ <typed resolved target address> ];
     };
   };
 };
@@ -151,7 +151,8 @@ value and strips any resolver-supplied copy. `visibility` is derived from the **
 endpoint visibility, which the endpoint type owns: an explicit `intents.visibility` wins;
 otherwise `ip` uses the minimum target address visibility, `hostname` falls back to
 `"cluster"`, and `unix` falls back to `"node"`. Extension types supply their own fallback,
-defaulting to `"cluster"`. `addresses` contains target addresses, never per-node bind values.
+defaulting to `"cluster"`. `addresses` contains typed target addresses flattened from endpoint target
+`addresses` maps, never per-node bind values.
 The aggregate's `endpoints` contains full resolved endpoint objects; endpoint-level entries
 omit it.
 
@@ -189,7 +190,7 @@ network.names.dns."api.kubernetes.lab.example.com" = {
   managed = true;
   visibility = "cluster";
   endpoints = [ <full resolved endpoint object> ];
-  addresses = [ <target address object> ];
+  addresses = [ <typed resolved target address> ];
   aliases = [ "k8s-api.lab.example.com" ];
   aliasOf = null;
   nodes = [ ];
@@ -201,7 +202,7 @@ network.names.dns."k8s-api.lab.example.com" = {
   managed = true;
   visibility = "cluster";
   endpoints = [ <full resolved endpoint object> ];
-  addresses = [ <target address object> ];
+  addresses = [ <typed resolved target address> ];
   aliases = [ ];
   aliasOf = "api.kubernetes.lab.example.com";
   nodes = [ ];
@@ -376,7 +377,9 @@ clusters.lab.services.dns = {
 
 The DNS module reads:
 
-- `network.nameProviders.dns.names.dns` for managed endpoint and node names with addresses.
+- `network.nameProviders.dns.names.dns` for managed endpoint and node names with typed addresses,
+- IPv4 entries as A records/lines and IPv6 entries as AAAA records/lines; dual-stack entries emit
+  both explicitly.
 
 Contract:
 
@@ -389,6 +392,26 @@ Contract:
 7. Apply only on nodes matched by `selectors`.
 8. Include all managed node names with addresses.
 9. Report duplicate or conflicting names at aggregation time; do not silently overwrite.
+
+## Typed addresses and DNS
+
+Address types are `ipv4` and `ipv6`; each resolved address is single-family and carries its
+concrete address type and network metadata. Name aggregation rules:
+
+- A name entry's `addresses` is a list of typed resolved addresses.
+- A name may aggregate both `ipv4` and `ipv6` addresses; one canonical name can therefore carry a
+  dual-stack endpoint.
+- The DNS provider emits one A record/line for each `ipv4` address and one AAAA record/line for
+  each `ipv6` address. Dual-stack names produce both.
+- Name providers declare which concrete address types they support. Unsupported types are filtered
+  or rejected explicitly by the provider; a provider must never emit a different address type.
+- A provider with no supported address type left in an entry returns no name (`names.provide` false
+  / provider omits it); it does not fabricate an address.
+- Node-name address selection (`addresses = null` or address names) considers all eligible typed
+  node addresses, excluding `loopback` and `node` visibility. A node can contribute both families
+  to the same name.
+- Same-name contributions from different address types are additive; conflicting same-type values
+  remain conflicts.
 
 ## Static DNS records
 
