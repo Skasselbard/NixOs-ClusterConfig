@@ -71,6 +71,7 @@
 
             example = {
 
+
               #############################################
               # Services
               services = {
@@ -120,8 +121,8 @@
 
               ############################################
               # Machines
-              # Note: No formatScript is set, so `create` will skip formatting.
-              # Use `deploy` (or colmena) to update already-installed machines.
+              # Note: No formatScript is set, so `create` mounts existing filesystems
+              # without formatting them. Use `deploy` (or colmena) to update already-installed machines.
               machines = {
 
                 vm0 = {
@@ -136,7 +137,7 @@
                     ../00-exampleConfigs/machines/hm-bug-workaround.nix
                   ];
                   network = {
-                    inference.eth0.addresses.primary = {
+                    ipv4.inference.eth0.addresses.primary = {
                       cidr = "192.168.122.0/24";
                     };
                     name.dns.aliases = [ "vm0" ];
@@ -155,7 +156,7 @@
                     ../00-exampleConfigs/machines/hm-bug-workaround.nix
                   ];
                   network = {
-                    inference.eth0.addresses.primary = {
+                    ipv4.inference.eth0.addresses.primary = {
                       cidr = "192.168.122.0/24";
                     };
                     name.dns.aliases = [ "vm1" ];
@@ -174,7 +175,7 @@
                     ../00-exampleConfigs/machines/hm-bug-workaround.nix
                   ];
                   network = {
-                    inference.eth0.addresses.primary = {
+                    ipv4.inference.eth0.addresses.primary = {
                       cidr = "192.168.122.0/24";
                     };
                     name.dns.aliases = [ "vm2" ];

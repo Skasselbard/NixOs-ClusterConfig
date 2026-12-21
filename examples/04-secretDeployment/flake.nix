@@ -216,7 +216,7 @@
                     }
                   ];
                   network = {
-                    inference.eth0.addresses.primary = {
+                    ipv4.inference.eth0.addresses.primary = {
                       cidr = "192.168.122.0/24";
                     };
                     name.dns.aliases = [ "vm0" ];
@@ -259,7 +259,7 @@
                     ../00-exampleConfigs/machines/hm-bug-workaround.nix
                   ];
                   network = {
-                    inference.eth0.addresses.primary = {
+                    ipv4.inference.eth0.addresses.primary = {
                       cidr = "192.168.122.0/24";
                     };
                     name.dns.aliases = [ "vm1" ];
@@ -284,7 +284,7 @@
                     ../00-exampleConfigs/machines/hm-bug-workaround.nix
                   ];
                   network = {
-                    inference.eth0.addresses.primary = {
+                    ipv4.inference.eth0.addresses.primary = {
                       cidr = "192.168.122.0/24";
                     };
                     name.dns.aliases = [ "vm2" ];

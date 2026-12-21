@@ -70,13 +70,14 @@
 
               machines = {
 
-                # --- Option 1: No formatting ---
-                # Setting formatScript to null (or leaving it unset) skips formatting.
-                # The `create` command will install NixOS directly without touching partitions.
-                # Use this when:
-                #   - The machine is already formatted (e.g., from a previous deployment)
-                #   - You want to format manually from the boot ISO
-                # Note: Installing over an existing OS may work but is not recommended.
+                # --- Option 1: Preserve formatting, mount existing filesystems ---
+                # Setting formatScript to null skips formatting. The `create` command
+                # still runs disko's mount-only script from this machine's disko config,
+                # so the existing root and boot partitions are mounted under /mnt
+                # before nixos-install runs. Use this when:
+                #   - The machine is already partitioned and formatted (e.g., previous deployment)
+                #   - You want to keep the current partition layout and reinstall NixOS
+                # A blank disk still needs `formatScript = "disko"` or a custom format script.
                 vm0 = {
                   inherit system;
                   nixosModules = [
@@ -86,7 +87,7 @@
                   ];
 
                   network = {
-                    inference.eth0.addresses.primary = {
+                    ipv4.inference.eth0.addresses.primary = {
                       cidr = "192.168.122.0/24";
                     };
                     name.dns.aliases = [ "vm0" ];
@@ -94,7 +95,7 @@
 
                   deployment = {
                     targetHost = "192.168.122.200";
-                    formatScript = null; # Explicitly skip formatting
+                    formatScript = null; # Mount existing filesystems without formatting
                   };
 
                 };
@@ -115,7 +116,7 @@
                   ];
 
                   network = {
-                    inference.eth0.addresses.primary = {
+                    ipv4.inference.eth0.addresses.primary = {
                       cidr = "192.168.122.0/24";
                     };
                     name.dns.aliases = [ "vm1" ];
@@ -146,7 +147,7 @@
                   ];
 
                   network = {
-                    inference.eth0.addresses.primary = {
+                    ipv4.inference.eth0.addresses.primary = {
                       cidr = "192.168.122.0/24";
                     };
                     name.dns.aliases = [ "vm2" ];

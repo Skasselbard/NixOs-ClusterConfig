@@ -200,7 +200,7 @@
                   # `address = { node = "primary"; }`, so
                   # both names must match.
                   network = {
-                    inference.eth0.addresses.primary = {
+                    ipv4.inference.eth0.addresses.primary = {
                       cidr = "192.168.122.0/24";
                       tags = [ "web" ];
                     };
@@ -221,7 +221,7 @@
                   ];
 
                   network = {
-                    inference.eth0.addresses.primary = {
+                    ipv4.inference.eth0.addresses.primary = {
                       cidr = "192.168.122.0/24";
                       tags = [ "web" ];
                     };
@@ -242,7 +242,7 @@
                   ];
 
                   network = {
-                    inference.eth0.addresses.primary = {
+                    ipv4.inference.eth0.addresses.primary = {
                       cidr = "192.168.122.0/24";
                       tags = [ "web" ];
                     };

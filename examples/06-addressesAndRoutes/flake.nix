@@ -109,71 +109,58 @@
             example = {
 
               # --- Cluster-scope network declarations ---
-              network = {
+              network.networks.subnet = {
+                lan = {
+                  addressType = "ipv4";
+                  cidr = "192.168.122.0/24";
 
-                # A named prefix set. A route can use it as a destination
-                # instead of repeating the CIDR.
-                networks.storage = {
-                  cidrs = [ "10.50.0.0/16" ];
+                  gateways = {
+                    default = { address = "gateway"; };
+                    backup = { tags = [ "uplink-backup" ]; };
+                  };
+
+                  routes = {
+                    default = {
+                      destination = "0.0.0.0/0";
+                      gateway = "default";
+                    };
+                    default-backup = {
+                      destination = "0.0.0.0/0";
+                      gateway = "backup";
+                      metric = 200;
+                    };
+                    storage = {
+                      destination = { network = "storage"; };
+                      gateway = "default";
+                    };
+                  };
+
+                  known.addresses.gateway = {
+                    address = "192.168.122.1";
+                    tags = [ "uplink" ];
+                    intents.visibility = "node";
+                  };
+
+                  known.addresses.gateway-backup = {
+                    address = "192.168.122.2";
+                    tags = [ "uplink-backup" ];
+                    intents.visibility = "node";
+                  };
+
+                  keepalived.api = {
+                    authPass = "example";
+                    addresses.vip = {
+                      address = "192.168.122.100";
+                      tags = [ "api" ];
+                    };
+                  };
+                };
+
+                storage = {
+                  addressType = "ipv4";
+                  cidr = "10.50.0.0/16";
                   tags = [ "storage" ];
                 };
-
-                # The gateway is an external router address shared by the
-                # cluster, not a property of any one node. `known` records it
-                # once at cluster scope; routes can name it from every node.
-                # `visibility = "node"` keeps it out of DNS.
-                known.addresses.gateway = {
-                  ipv4 = {
-                    address = "192.168.122.1";
-                    prefixLength = 24;
-                  };
-                  tags = [ "uplink" ];
-                  intents.visibility = "node";
-                };
-
-                known.addresses.gateway-backup = {
-                  ipv4 = {
-                    address = "192.168.122.2";
-                    prefixLength = 24;
-                  };
-                  tags = [ "uplink-backup" ];
-                  intents.visibility = "node";
-                };
-
-                # Default gateway routes: declared once for the cluster and
-                # inherited by every node whose `via` selector resolves. The
-                # shared gateway address resolves on every node.
-                routes.default = {
-                  destination = "0.0.0.0/0";
-                  via = { address = "gateway"; };
-                };
-
-                routes.default-backup = {
-                  destination = "0.0.0.0/0";
-                  via = { tags = [ "uplink-backup" ]; };
-                  metric = 200;
-                };
-
-                # A VRRP virtual router. The VIP is a cluster address; the
-                # participating nodes are declared per node below.
-                keepalived.api = {
-                  authPass = "example";
-                  addresses.vip = {
-                    ipv4 = {
-                      address = "192.168.122.100";
-                      prefixLength = 24;
-                    };
-                    tags = [ "api" ];
-                  };
-                };
-
-                # A cluster route: declared once, realized by every node whose
-                # `via` selector resolves.
-                routes.storage = {
-                  destination = { network = "storage"; };
-                  via = { address = "gateway"; };
-                };
-
               };
 
               services = {
@@ -229,38 +216,21 @@
                   ];
 
                   network = {
-                    # The `interface` provider writes the address into
-                    # `networking.interfaces.eth0` for us.
-                    interface.eth0.addresses.primary = {
-                      ipv4 = {
+                    networks.lan = {
+                      interface.eth0.addresses.primary = {
                         address = "192.168.122.200";
-                        prefixLength = 24;
+                      };
+
+                      keepalived.api = {
+                        interface = "eth0";
                       };
                     };
 
-                    # Join the VRRP virtual router.
-                    keepalived.api = {
-                      interface = "eth0";
-                    };
-
-                    # --- Node-scope routes ---
-                    #
-                    # The default routes live at cluster scope above. Literal
-                    # next hops and devices are node-local, so these routes stay
-                    # on the node where their next hop/device is declared.
-                    routes = {
-
-                      # Node-only routes: a literal next hop and a device are
-                      # node-local facts, so these cannot be cluster routes.
-                      # The smallest possible step: a literal next hop, written
-                      # as a bare string.
+                    hostRoutes = {
                       lab = {
                         destination = "10.99.0.0/16";
-                        via = "192.168.122.1";
+                        via = { ip = "192.168.122.1"; };
                       };
-
-                      # An off-link next hop. The device must be stated, and
-                      # `onlink` follows automatically.
                       offlink = {
                         destination = "10.9.0.0/16";
                         via = {
@@ -268,14 +238,10 @@
                           device = "eth0";
                         };
                       };
-
-                      # A link-scope route: no next hop, just a device. This is
-                      # local reachability, not a gateway.
                       local = {
                         destination = "10.60.0.0/16";
                         via = { device = "eth0"; };
                       };
-
                     };
                   };
 
@@ -292,23 +258,21 @@
                   ];
 
                   network = {
-                    interface.eth0.addresses.primary = {
-                      ipv4 = {
+                    networks.lan = {
+                      interface.eth0.addresses.primary = {
                         address = "192.168.122.201";
-                        prefixLength = 24;
+                      };
+
+                      keepalived.api = {
+                        interface = "eth0";
                       };
                     };
 
-                    keepalived.api = {
-                      interface = "eth0";
-                    };
-
-                    routes = {
+                    hostRoutes = {
                       lab = {
                         destination = "10.99.0.0/16";
-                        via = "192.168.122.1";
+                        via = { ip = "192.168.122.1"; };
                       };
-
                       offlink = {
                         destination = "10.9.0.0/16";
                         via = {
@@ -316,7 +280,6 @@
                           device = "eth0";
                         };
                       };
-
                       local = {
                         destination = "10.60.0.0/16";
                         via = { device = "eth0"; };
@@ -337,23 +300,21 @@
                   ];
 
                   network = {
-                    interface.eth0.addresses.primary = {
-                      ipv4 = {
+                    networks.lan = {
+                      interface.eth0.addresses.primary = {
                         address = "192.168.122.202";
-                        prefixLength = 24;
+                      };
+
+                      keepalived.api = {
+                        interface = "eth0";
                       };
                     };
 
-                    keepalived.api = {
-                      interface = "eth0";
-                    };
-
-                    routes = {
+                    hostRoutes = {
                       lab = {
                         destination = "10.99.0.0/16";
-                        via = "192.168.122.1";
+                        via = { ip = "192.168.122.1"; };
                       };
-
                       offlink = {
                         destination = "10.9.0.0/16";
                         via = {
@@ -361,7 +322,6 @@
                           device = "eth0";
                         };
                       };
-
                       local = {
                         destination = "10.60.0.0/16";
                         via = { device = "eth0"; };

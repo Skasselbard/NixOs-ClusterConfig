@@ -23,13 +23,13 @@ This example shows the three available modes: skip formatting, automatic disko f
 
 | Machine | `formatScript` | Behavior |
 | --- | --- | --- |
-| vm0 | `null` | Skips formatting entirely. Installs NixOS directly on existing partitions. |
+| vm0 | `null` | Skips formatting and mounts the existing partitions through disko's mount-only script before installing. |
 | vm1 | `"disko"` | Auto-generates a format script from the `disko.devices` config and runs it. |
 | vm2 | Custom script | Extracts the disko script manually and wraps it with custom pre/post commands. |
 
 ### When to use each mode
 
-- **`null`** — The machine is already formatted, or you want to format manually from the boot ISO.
+- **`null`** — The machine is already partitioned and formatted and you want to preserve that layout. `create` still mounts the existing filesystems under `/mnt` using disko's mount-only script; a blank disk needs `"disko"` or a custom formatting script.
 - **`"disko"`** — Standard case: let disko handle everything based on your partition config.
 - **Custom script** — You need fine-grained control, e.g., formatting OS drives but preserving data drives, or running pre/post-format commands.
 
@@ -57,7 +57,7 @@ Or use the helper script: `bash deploy.sh`
 
 During deployment, observe the output:
 
-- **vm0**: You should see a message indicating that formatting is skipped
+- **vm0**: No formatting runs; the existing partitions are mounted and NixOS is reinstalled over them
 - **vm1**: Disko formats the disk silently (standard output)
 - **vm2**: You should see the custom echo messages **before** and **after** the disko formatting step
 

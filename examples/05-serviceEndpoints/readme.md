@@ -192,7 +192,7 @@ domain = {
 
 `address = { node = "primary"; }` selects the address named `primary`. That
 name is not arbitrary: each machine in this example declares it as
-`network.inference.eth0.addresses.primary` in its `network` block. The endpoint
+`network.ipv4.inference.eth0.addresses.primary` in its `network` block. The endpoint
 binding and the inference declaration must use the same name.
 Other binding methods (namely tags) are available as well; the
 [extra exercise](#extra-exercise-bind-modes) below compares the bind modes.

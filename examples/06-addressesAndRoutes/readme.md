@@ -1,11 +1,11 @@
 # Addresses, Providers, HA, and Routes Example
 
-This example replaces the hand-written NixOS networking from the earlier
-examples with the ClusterConfig network model: declared addresses, address
-providers, a keepalived VIP, and declared routes.
+This example replaces hand-written NixOS networking from the earlier examples
+with the ClusterConfig network model: a declared subnet, interface addresses,
+a keepalived VIP, and subnet-owned routes plus node-local `hostRoutes`.
 
-It is the first example that uses `network.routes`. The earlier examples kept
-`networking.defaultGateway` from vanilla NixOs modules; here the default route is a declared ClusterConfig route.
+The earlier examples kept `networking.defaultGateway` from plain NixOS modules;
+here the default route is a subnet route owned by the `lan` network.
 
 ## Prerequisites
 
@@ -25,103 +25,96 @@ It is the first example that uses `network.routes`. The earlier examples kept
 
 ## What You Will Learn
 
-- How to declare an address with the `interface` provider instead of writing
+- How to declare a subnet network and attach nodes to it
+- How to declare addresses with the `interface` provider instead of writing
   `networking.interfaces` by hand
-- How to declare an address the framework must not configure (`known`)
-- How a keepalived VIP becomes a cluster address
-- How to declare routes, and why a route is not an address provider
-- How a route names its next hop: literal, named address, or tag
-- How a cluster route is declared once and inherited
-- How a named cluster network replaces a repeated CIDR
+- How to declare cluster-scope addresses (`known`) and a keepalived VIP
+- How subnet gateways and routes are declared once and inherited by members
+- How node-local `hostRoutes` cover off-link and link-scope escape cases
 
-## What changed from the previous example
+## The network model
 
-Example 05 taught service endpoints and names. This example teaches the address
-model underneath them, and adds routes.
-
-The most visible change: **`staticInterfaces` is no longer imported.** Examples
-01–05 added
-[`00-exampleConfigs/machines/staticInterface.nix`](../00-exampleConfigs/machines/staticInterface.nix)
-next to `machines.vmN`, so the reader saw plain NixOS networking. Here the
-addresses are declared with the ClusterConfig network model, and the `interface`
-provider writes `networking.interfaces.eth0` for us.
-
-The second visible change: **`networking.defaultGateway` is gone.** The default
-route is now a declared route.
-
-## Start from what you already know
-
-Without ClusterConfig, this is what you would write:
+Declare the subnet once at cluster scope. Providers at cluster scope live inside
+the network declaration, so the VIP and gateway bookkeeping addresses belong to
+the same network as the routes that use them:
 
 ```nix
-networking.interfaces."eth0".ipv4.addresses = [
-  { address = "192.168.122.200"; prefixLength = 24; }
-];
-networking.defaultGateway = "192.168.122.1";
+network.networks.subnet.lan = {
+  addressType = "ipv4";
+  cidr = "192.168.122.0/24";
+
+  gateways = {
+    default = { address = "gateway"; };
+    backup = { tags = [ "uplink-backup" ]; };
+  };
+
+  routes = {
+    default = {
+      destination = "0.0.0.0/0";
+      gateway = "default";
+    };
+    default-backup = {
+      destination = "0.0.0.0/0";
+      gateway = "backup";
+      metric = 200;
+    };
+    storage = {
+      destination = { network = "storage"; };
+      gateway = "default";
+    };
+  };
+
+  known.addresses.gateway = {
+    address = "192.168.122.1";
+    tags = [ "uplink" ];
+    intents.visibility = "node";
+  };
+  known.addresses.gateway-backup = {
+    address = "192.168.122.2";
+    tags = [ "uplink-backup" ];
+    intents.visibility = "node";
+  };
+
+  keepalived.api = {
+    authPass = "example";
+    addresses.vip = {
+      address = "192.168.122.100";
+      tags = [ "api" ];
+    };
+  };
+};
+
+# Destination-only subnet used by the storage route above.
+network.networks.subnet.storage = {
+  addressType = "ipv4";
+  cidr = "10.50.0.0/16";
+  tags = [ "storage" ];
+};
 ```
 
-That still works, and it is what examples 01–05 do. It has two limits:
-
-- The route names a **literal** next hop. If the gateway address moves, the
-  route does not follow.
-- The route is written **per machine**. There is no way to declare it once for
-  the cluster.
-
-## The address model
-
-The address is declared instead of written:
+Each node joins `lan` and declares its interface address and VRRP
+participation inside that membership:
 
 ```nix
-network.interface.eth0.addresses.primary = {
-  ipv4 = {
+machines.vm0.network.networks.lan = {
+  interface.eth0.addresses.primary = {
     address = "192.168.122.200";
-    prefixLength = 24;
+  };
+
+  keepalived.api = {
+    interface = "eth0";
   };
 };
 ```
 
 The `interface` provider writes `networking.interfaces.eth0` for you. The
-address is now a named entry the rest of the cluster can refer to.
+network supplies the address type and `prefixLength = 24`; the declaration must
+not repeat them.
 
-The gateway is a `known` address: the framework does not configure it, it only
-knows about it so a route can name it.
+## The VIP and endpoint
 
-```nix
-network.known.addresses.gateway = {
-  ipv4 = {
-    address = "192.168.122.1";
-    prefixLength = 24;
-  };
-  tags = [ "uplink" ];
-  intents.visibility = "node";
-};
-```
-
-`intents.visibility = "node"` keeps the gateway out of DNS. It is a next hop,
-not a service.
-
-## The VIP
-
-A keepalived virtual router is declared at cluster scope, and each participating
-node joins it:
-
-```nix
-# cluster scope
-network.keepalived.api = {
-  authPass = "example";
-  addresses.vip = {
-    ipv4 = { address = "192.168.122.100"; prefixLength = 24; };
-    tags = [ "api" ];
-  };
-};
-
-# node scope
-network.keepalived.api = {
-  interface = "eth0";
-};
-```
-
-The VIP becomes a cluster address. The API endpoint binds to it:
+The keepalived VIP becomes a cluster address in the `lan` network. The API
+endpoint selects it and binds a wildcard listener because the VIP can move:
 
 ```nix
 endpoints.exposes.ip.http = {
@@ -130,102 +123,56 @@ endpoints.exposes.ip.http = {
 };
 ```
 
-`bind = "any"` because the VIP moves between nodes. The endpoint resolver
-normalizes it to `bind.ipv4.address = "0.0.0.0"`, which the API service module
-uses as its listener address.
+`bind = "any"` normalizes to a family map with `ipv4.address = "0.0.0.0"`,
+which the API service module uses as its listener address.
 
 ## Routes
 
-A route is declared at `network.routes.<name>`. It is not an address provider:
-it does not create an address, and an address provider does not own routes.
+Routes are owned by the subnet network type, not a framework-global
+`network.routes` option:
+
+- `gateway = "default"` names an entry in the subnet's `gateways` map.
+- Gateways may be a literal `{ ip = "..."; }`, a same-network address name
+  (`{ address = "gateway"; }`), or a same-network tag selector
+  (`{ tags = [ "uplink-backup" ]; }`).
+- Every node that declares membership in `lan` inherits the subnet's routes.
+- A membership may disable or patch an inherited route:
+
+  ```nix
+  routes.default = null;             # do not inherit this route
+  routes.storage = { metric = 300; }; # patch it for this node
+  ```
+
+- The default route remains framework-owned (`proto 240`); no NixOS
+  `networking.defaultGateway` is set.
+
+### Node-local routes with `hostRoutes`
+
+Routes that need a literal off-link next hop, a specific device, or a
+link-scope device-only form are intentionally outside the cluster-network
+model. Declare them under `hostRoutes`:
 
 ```nix
-network.routes = {
-
-  # The default route, via the named gateway address.
-  default = {
-    destination = "0.0.0.0/0";
-    via = { address = "gateway"; };
-  };
-
-  # A backup default route, by preference.
-  default-backup = {
-    destination = "0.0.0.0/0";
-    via = { tags = [ "uplink-backup" ]; };
-    metric = 200;
-  };
-
-  # The smallest possible step: a literal next hop.
+machines.vm0.network.hostRoutes = {
   lab = {
     destination = "10.99.0.0/16";
-    via = "192.168.122.1";
+    via = { ip = "192.168.122.1"; };
   };
-
-  # An off-link next hop. The device must be stated.
   offlink = {
     destination = "10.9.0.0/16";
     via = { ip = "203.0.113.9"; device = "eth0"; };
   };
-
-  # A link-scope route: no next hop, just a device.
   local = {
     destination = "10.60.0.0/16";
-    via = { device = "eth0"; };
-  };
-
-};
-```
-
-### The `via` forms
-
-| Form | Meaning |
-| --- | --- |
-| `via = "192.168.122.1";` | shorthand for `{ ip = "192.168.122.1"; }` |
-| `via = { ip = "203.0.113.9"; };` | literal next hop; the kernel resolves the device |
-| `via = { address = "gateway"; };` | named next hop; the kernel resolves the device |
-| `via = { tags = [ "uplink-backup" ]; };` | tag next hop; the kernel resolves the device |
-| `via = <one of the above> // { device = "eth0"; };` | the link that must carry the next hop |
-| `via = { device = "eth0"; };` | no next hop; a link-scope route |
-
-`ip` and `address` are different things:
-
-- **`ip`** is a literal next-hop address — a value you write down. It is the only
-  form that can carry a `device`, which an off-link next hop requires.
-- **`address`** is an address entry name under `network.addresses.ip` — a
-  reference the framework resolves.
-
-### `onlink` is derived
-
-The kernel requires `onlink` exactly when a device is stated and the next hop is
-outside that device's prefixes. The framework emits it for you:
-
-```nix
-via = { ip = "203.0.113.9"; device = "eth0"; };
-# becomes: ip route replace 10.9.0.0/16 dev eth0 via 203.0.113.9 onlink proto 240
-```
-
-### A cluster route
-
-A route declared at cluster scope is realized by every node whose `via` selector
-resolves:
-
-```nix
-# cluster scope
-network = {
-  networks.storage = {
-    cidrs = [ "10.50.0.0/16" ];
-    tags = [ "storage" ];
-  };
-
-  routes.storage = {
-    destination = { network = "storage"; };
-    via = { address = "gateway"; };
+    via = { device = "eth0"; }; # link-scope, not a gateway
   };
 };
 ```
 
-`destination = { network = "storage"; }` names a cluster network instead of
-repeating the CIDR. The route is declared once and inherited.
+`onlink` is derived for an off-link literal next hop with a device. Link-scope
+routes need no next hop. The framework realizes subnet routes and host routes in
+one systemd oneshot, with scoped cleanup, readiness checks, per-route failure
+isolation, and the existing duplicate/own-subnet/default-gateway guards.
 
 ## Deployment
 
@@ -259,7 +206,7 @@ ssh root@192.168.122.200 "ip -4 addr show eth0 | grep 192.168.122.100"
 ssh root@192.168.122.201 "ip -4 addr show eth0 | grep 192.168.122.100"
 
 # The API answers on the VIP name
-ssh root@192.168.122.202 "curl -sS -o /dev/null -w '%{http_code}\n' http://api.example.com:8443/"
+ssh root@192.168.122.202 "curl -sS -o /dev/null -w '%{http_code}\\n' http://api.example.com:8443/"
 ```
 
 Or run all tests: `bash test.sh`

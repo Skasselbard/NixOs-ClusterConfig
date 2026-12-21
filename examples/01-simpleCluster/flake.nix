@@ -176,12 +176,12 @@
                   # NixOS configuration already put on eth0, so nothing is
                   # duplicated. It does not configure anything.
                   network = {
-                    inference.eth0.addresses.primary = {
-                      # `cidr` narrows which address on eth0 to infer. The
-                      # provider must find exactly one address inside it; zero
-                      # or several is an error. It also picks the family, so
-                      # `family` can be omitted. Without `cidr` every address
-                      # on the interface is a candidate.
+                    ipv4.inference.eth0.addresses.primary = {
+                      # The `ipv4` path supplies the family. `cidr` narrows
+                      # which address on eth0 to infer; the provider must find
+                      # exactly one address inside it. Zero or several is an
+                      # error. Without `cidr`, every IPv4 address on the
+                      # interface is a candidate.
                       cidr = "192.168.122.0/24";
                     };
                     # The node name publishes the FQDN (vm0.example.com).
@@ -226,7 +226,7 @@
                     # Same declarations as vm0: infer the address on eth0 so
                     # the DNS service has something to publish.
                     network = {
-                      inference.eth0.addresses.primary = {
+                      ipv4.inference.eth0.addresses.primary = {
                         cidr = "192.168.122.0/24";
                       };
                       name.dns.aliases = [ "vm1" ];
@@ -250,7 +250,7 @@
                   # Same declarations as vm0: infer the address on eth0 so
                   # the DNS service has something to publish.
                   network = {
-                    inference.eth0.addresses.primary = {
+                    ipv4.inference.eth0.addresses.primary = {
                       cidr = "192.168.122.0/24";
                     };
                     name.dns.aliases = [ "vm2" ];

@@ -86,16 +86,17 @@ networking.interfaces."eth0".ipv4.addresses = [
 networking.defaultGateway = "192.168.122.1";
 ```
 
-Later examples drop it and declare their addresses
-with the ClusterConfig network model instead.
+Later examples declare their addresses with ClusterConfig address providers
+instead.
 
-What the cluster adds on top is the **name** for that address, so the DNS service
-has something to publish:
+The address itself is still plain NixOS networking; `inference` reads it so the
+cluster knows about it:
 
 ```nix
 network = {
-  # Read the address plain NixOS already put on eth0. Nothing is duplicated.
-  inference.eth0.addresses.primary = { cidr = "192.168.122.0/24"; };
+  ipv4.inference.eth0.addresses.primary = {
+    cidr = "192.168.122.0/24";
+  };
   # The node name publishes the FQDN (vm0.example.com). Add the short name
   # so `ping vm0` works too.
   name.dns.aliases = [ "vm0" ];
@@ -121,24 +122,18 @@ does not help either: a name with no address has nothing to point at.
 plain NixOS configuration already put on the interface, so the cluster knows
 about it without the address being written down twice.
 
-#### What `cidr` does
+#### What the inference declaration does
 
-`cidr` narrows which address on the interface to infer:
-
-```nix
-inference.eth0.addresses.primary = { cidr = "192.168.122.0/24"; };
-```
-
-- The provider must find **exactly one** address on `eth0` inside that CIDR.
-  Zero matches or several matches is an error that lists the candidates.
-- It also selects the address family, so `family` can be omitted. Without
-  `cidr`, every address on the interface is a candidate and `family` is
-  required.
-- It does not configure anything. It only says which existing address to read.
-
-Here `eth0` has a single address, so `cidr` is not strictly needed — but it
-makes the intent explicit and keeps the declaration correct if a second address
-is ever added to the interface.
+- The `ipv4` path supplies the address type and family. No network declaration
+  is needed for a node-local address.
+- `cidr` narrows which existing address on `eth0` to read. The provider must
+  find **exactly one** IPv4 address inside it. Zero matches or several matches
+  is an error that lists the candidates; without `cidr`, every IPv4 address on
+  the interface is a candidate.
+- The prefix length comes from the address already configured on the interface;
+  the node does not repeat it.
+- `inference` does not configure anything. It only says which existing address
+  to read.
 
 ## Deployment
 
@@ -168,7 +163,7 @@ nix run .#example.vm2.create
 
 Or use the helper script: `bash deploy.sh`
 
-> `create` uses [nixos-anywhere](https://github.com/nix-community/nixos-anywhere) to format the disk (if `formatScript` is set) and install the full NixOS configuration remotely.
+> `create` uses [nixos-anywhere](https://github.com/nix-community/nixos-anywhere) to run the configured disk script and install the full NixOS configuration remotely.
 
 ### 4. Reboot
 
