@@ -186,7 +186,7 @@ nix run .#lab.node1.create
 ```
 
 This uses [nixos-anywhere](https://github.com/nix-community/nixos-anywhere) to:
-1. Run the configured format script (e.g., disko) to partition and format drives
+1. Run the configured disk script: format and mount drives (e.g., `formatScript = "disko"`), or mount existing filesystems without formatting (`formatScript = null`)
 2. Install the complete NixOS system built from the machine's `nixosModules`
 
 After installation, reboot the machine from its OS drive.

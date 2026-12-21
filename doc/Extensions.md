@@ -264,8 +264,11 @@ validateDeclaration = {
 This is where provider-specific placement rules live. For example, an IP provider that configures
 an interface requires an explicit standalone `prefixLength` through this hook; the framework does
 not hard-code IP-specific requirements in the generic provider schema.
-Address leaves stay distinct with their network context and globally unique names. Providers do
-not gain route fields; routes are a network-type property.
+Address leaves stay distinct with their network context and globally unique names. A provider
+scope may set `includeAddressTypeOptions = false` when its leaves declare provider-specific
+selection fields rather than the address type payload (`inference` does this so leaves expose
+`cidr`/`index`, not IP `address`/`prefixLength`). Providers do not gain route fields; routes are a
+network-type property.
 
 ### 5. Network Types (`extensions.networkTypes`)
 

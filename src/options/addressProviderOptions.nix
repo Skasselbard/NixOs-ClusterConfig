@@ -29,6 +29,16 @@ let
         default = { };
       };
 
+      includeAddressTypeOptions = mkOption {
+        description = ''
+          Whether address leaves include the address type's declaration payload
+          options (for example IP address/prefixLength). Providers that resolve
+          their own payload from existing configuration set this to false.
+        '';
+        type = lib.types.bool;
+        default = true;
+      };
+
       modules = mkOption {
         description = ''
           NixOS modules, or a function returning NixOS modules, for nodes that

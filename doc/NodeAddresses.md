@@ -144,8 +144,9 @@ machines.vm0.network.unix.socket.addresses.control = {
 ```
 
 Standalone addresses are for external/VIP/load-balancer/endpoint-only/unmanaged values,
-node-local interface addresses, or network-independent address types. A configured interface
-address may be standalone when it supplies its prefix manually:
+node-local interface addresses, inferred addresses, or network-independent address types. A
+configured interface address may be standalone when it supplies its prefix manually; a
+read-only provider such as `inference` adopts the existing interface prefix:
 
 ```nix
 machines.vm0.network.ipv4.interface.lo.addresses.loopback = {
@@ -153,11 +154,16 @@ machines.vm0.network.ipv4.interface.lo.addresses.loopback = {
   prefixLength = 8;
   intents.visibility = "loopback";
 };
+
+# reads the existing interface address and prefix; no network required
+machines.vm0.network.ipv4.inference.eth0.addresses.primary = {
+  cidr = "192.168.122.0/24";
+};
 ```
 
-Unconfigured standalone addresses (known/VIP/endpoint-only) may omit the prefix. A provider
-that configures an interface requires one when standalone; in a network placement the prefix is
-linked from the network and a manual prefix is forbidden.
+Unconfigured standalone addresses (`known`/VIP/endpoint-only) and inferred addresses may omit
+the prefix. A provider that configures an interface requires one when standalone; in a network
+placement the prefix is linked from the network and a manual prefix is forbidden.
 
 ## Leaf options and payload
 
@@ -167,10 +173,11 @@ Every address leaf has framework fields and address-type/provider options:
 | --- | --- | --- |
 | `tags` | framework | classification for selectors |
 | `intents.visibility` | framework | semantic audience |
-| address payload | address type/provider | for `ipv4`/`ipv6`: `{ address = "..."; prefixLength? = ...; }` |
+| address payload | address type/provider | for `ipv4`/`ipv6` literal providers: `{ address = "..."; prefixLength? = ...; }`; read-only providers such as `inference` expose only their selection fields |
 
 For a network-bound address, the network supplies family and linked fields such as
-`prefixLength`; the declaration must not set linked fields. For a standalone address, family
+`prefixLength`; the declaration must not set linked fields. The standalone
+`network.<addressType>` root supplies family/type, so `inference` needs no network to know it. For a standalone address, family
 comes from the address-type root and a configured provider requires explicit `prefixLength`;
 unconfigured addresses may omit it.
 

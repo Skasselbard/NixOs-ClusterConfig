@@ -122,6 +122,35 @@ let
       };
     };
   };
+  mountOnlyCluster = buildCluster {
+    modules = [ modules.nixos-anywhere ];
+    domain = baseDomain // {
+      clusters.lab.machines.node = node // {
+        deployment.targetHost = "192.0.2.1";
+        nixosModules = node.nixosModules ++ [
+          ({ lib, pkgs, ... }: {
+            options.disko.devices = lib.mkOption {
+              type = lib.types.attrsOf lib.types.raw;
+              default = { };
+            };
+            config = {
+              disko.devices.disk = { };
+              system.build.mountScript = pkgs.writeScript "mount" "echo mount-existing";
+            };
+          })
+        ];
+      };
+    };
+  };
+  noMountScriptCluster = buildCluster {
+    modules = [ modules.nixos-anywhere ];
+    domain = baseDomain // {
+      clusters.lab.machines.node = node // {
+        deployment.targetHost = "192.0.2.1";
+      };
+    };
+  };
+
   guest = cluster.nixosConfigurations.beta-guest.config;
   hosted = cluster.nixosConfigurations.alpha-host.config.microvm.vms.guest.evaluatedConfig.config;
   duplicateHost = buildCluster {
@@ -2257,6 +2286,110 @@ let
     };
   };
 
+  standaloneInferenceCluster = buildCluster {
+    modules = [ modules.addressProviders.default ];
+    domain = baseDomain // {
+      clusters.lab.machines.node = addressNode // {
+        network.ipv4.inference.eth0.addresses.primary = {
+          cidr = "10.0.0.0/24";
+          tags = [ "inferred" ];
+        };
+      };
+    };
+  };
+
+  standaloneInferenceView =
+    standaloneInferenceCluster.nixosConfigurations.lab-node.config.clusterConfig.clusters.this.machines.this.network.addresses;
+
+  standaloneInferenceNoCidrCluster = buildCluster {
+    modules = [ modules.addressProviders.default ];
+    domain = baseDomain // {
+      clusters.lab.machines.node = cidrNode // {
+        network.ipv4.inference.eth2.addresses.indexed = {
+          index = 1;
+        };
+      };
+    };
+  };
+
+  standaloneInferenceNoCidrView =
+    standaloneInferenceNoCidrCluster.nixosConfigurations.lab-node.config.clusterConfig.clusters.this.machines.this.network.addresses;
+
+  standaloneInferenceFamilyMismatchCluster = buildCluster {
+    modules = [ modules.addressProviders.default ];
+    domain = baseDomain // {
+      clusters.lab.machines.node = addressNode // {
+        network.ipv4.inference.eth0.addresses.primary = {
+          cidr = "fd00::/64";
+        };
+      };
+    };
+  };
+
+  networkInferenceCidrCluster = buildCluster {
+    modules = [ modules.addressProviders.default ];
+    domain = baseDomain // {
+      clusters.lab = {
+        network.networks.subnet.lan = {
+          addressType = "ipv4";
+          cidr = "10.0.0.0/24";
+        };
+        machines.node = addressNode // {
+          network.networks.lan.inference.eth0.addresses.primary = {
+            cidr = "10.0.0.0/24";
+          };
+        };
+      };
+    };
+  };
+
+  inferenceAddressFieldCluster = buildCluster {
+    modules = [ modules.addressProviders.default ];
+    domain = baseDomain // {
+      clusters.lab.machines.node = addressNode // {
+        network.ipv4.inference.eth0.addresses.primary = {
+          address = "10.0.0.7";
+        };
+      };
+    };
+  };
+
+  standaloneProviderCluster = buildCluster {
+    modules = [ modules.addressProviders.default ];
+    domain = baseDomain // {
+      clusters.lab.machines.node = node // {
+        nixosModules = node.nixosModules ++ [
+          {
+            systemd.network.enable = true;
+          }
+        ];
+        network.ipv4 = {
+          known.addresses.known = {
+            address = "10.60.0.9";
+          };
+          interface.eth0.addresses.iface = {
+            address = "10.60.0.10";
+            prefixLength = 24;
+          };
+          match.uplink = {
+            match.mac = "52:54:00:12:34:56";
+            addresses.matched = {
+              address = "10.60.0.11";
+              prefixLength = 24;
+            };
+          };
+          bridge.br0 = {
+            members = [ "eth1" ];
+            addresses.bridged = {
+              address = "10.60.0.12";
+              prefixLength = 24;
+            };
+          };
+        };
+      };
+    };
+  };
+
   duplicateAddressCluster = buildCluster {
     modules = [ modules.addressProviders.default ];
     domain = baseDomain // {
@@ -2571,6 +2704,17 @@ in
       lib.hasInfix "--ssh-port 2222" cluster.packages.x86_64-linux.alpha.host.create.text
       && lib.hasInfix "admin@192.0.2.1" cluster.packages.x86_64-linux.alpha.host.create.text
       && builtins.match ".* -s /nix/store/[^ ]+ /nix/store/[^ ]+ --ssh-port 2222 .*" (lib.replaceStrings [ "\n" ] [ " " ] cluster.packages.x86_64-linux.alpha.host.create.text) != null;
+    mountOnlyCreate =
+      let
+        create = lib.replaceStrings [ "\n" ] [ " " ] mountOnlyCluster.packages.x86_64-linux.lab.node.create.text;
+        mountScript = builtins.unsafeDiscardStringContext (
+          toString mountOnlyCluster.nixosConfigurations.lab-node.config.system.build.mountScript
+        );
+      in
+      lib.hasInfix "-s ${mountScript}" create && !(lib.hasInfix "skip formatting" create);
+    nullFormatWithoutMountScriptRejected = failed noMountScriptCluster.packages.x86_64-linux.lab.node.create;
+    nullFormatCommandStillSkips =
+      lib.hasInfix "no format script configured" noMountScriptCluster.packages.x86_64-linux.lab.node.format.text;
     helperBinaryNames =
       map (name: cluster.packages.x86_64-linux.alpha.host.${name}.name) [
         "build"
@@ -2792,6 +2936,43 @@ in
       && cidrView.ipv6.prefix127.address == "fd00:1234::5";
     cidrMultiple = failedAddress cidrMultipleCluster;
     cidrDhcpOnly = failedAddress dhcpCluster;
+    standaloneInference =
+      let
+        address = standaloneInferenceView.ipv4.primary;
+      in
+      address.provider == "inference"
+      && address.input == "eth0"
+      && address.network == null
+      && address.address == "10.0.0.7"
+      && address.prefixLength == 24
+      && address.tags == [ "inferred" ];
+    standaloneInferenceNoCidr =
+      let
+        address = standaloneInferenceNoCidrView.ipv4.indexed;
+      in
+      address.network == null
+      && address.address == "10.1.0.1"
+      && address.prefixLength == 20;
+    standaloneInferenceFamilyMismatch = failedAddress standaloneInferenceFamilyMismatchCluster;
+    networkInferenceCidrRejected = failedAddress networkInferenceCidrCluster;
+    inferenceAddressFieldRejected = failedAddress inferenceAddressFieldCluster;
+    standaloneProviders =
+      let
+        config = standaloneProviderCluster.nixosConfigurations.lab-node.config;
+        view = config.clusterConfig.clusters.this.machines.this.network.addresses;
+      in
+      view.ipv4.known.provider == "known"
+      && view.ipv4.known.network == null
+      && view.ipv4.iface.provider == "interface"
+      && view.ipv4.iface.network == null
+      && view.ipv4.iface.prefixLength == 24
+      && view.ipv4.matched.provider == "match"
+      && view.ipv4.matched.network == null
+      && view.ipv4.bridged.provider == "bridge"
+      && view.ipv4.bridged.network == null
+      && (builtins.head config.networking.interfaces.eth0.ipv4.addresses).address == "10.60.0.10"
+      && config.networking.bridges.br0.interfaces == [ "eth1" ]
+      && (builtins.head config.systemd.network.networks.uplink.addresses).Address == "10.60.0.11/24";
     duplicateAddress = failedAddress duplicateAddressCluster;
     strictAddressResolution = failedAddress strictResolveCluster;
     providerModulesOnlyDeclared =

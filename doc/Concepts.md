@@ -64,7 +64,7 @@ Each machine definition has these key attributes:
 | `nixosModules` | A list of NixOS modules that form the machine's system configuration |
 | `deployment.targetHost` | Literal SSH host/IP or a node address selector; `null` disables remote deployment |
 | `deployment.targetUser` | (Optional) The SSH user for deployment |
-| `deployment.formatScript` | (Optional) Format script for initial setup: `null`, `"disko"`, or a custom script |
+| `deployment.formatScript` | (Optional) Disk script for initial setup: `null` (mount existing filesystems without formatting during `create`), `"disko"`, or a custom script |
 | `users` | (Optional) Machine-specific users in addition to cluster users |
 <!-- | `secrets` | (Optional) Secret definitions (when the secret-service module is loaded) | -->
 

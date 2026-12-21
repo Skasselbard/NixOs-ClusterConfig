@@ -29,6 +29,14 @@ for example in "${active[@]}"; do
   printf 'ok %s\n' "$example"
 done
 
+# Example 02 vm0 uses formatScript = null. Its create command must mount the
+# existing disko layout instead of skipping the disk phase entirely.
+create02="$(cd "$root/examples/02-formatScripts" && nix eval --raw   ".#packages.x86_64-linux.example.vm0.create.text" 2>/dev/null)"   || fail "example 02 vm0 create did not evaluate"
+grep -Eq -- '-s /nix/store/[^ ]*-disko-mount' <<<"$create02"   || fail "example 02 vm0 create does not use the disko mount script"
+if grep -qF 'skip formatting' <<<"$create02"; then
+  fail "example 02 vm0 create still skips mounting"
+fi
+
 # Example 06 is the route example. It must realize the routes it declares and
 # must not also set a NixOS default gateway (D7, D66).
 routes06="$(cd "$root/examples/06-addressesAndRoutes" && nix eval --raw \

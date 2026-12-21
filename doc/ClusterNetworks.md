@@ -275,8 +275,9 @@ their names; address-type names are validated against those reserved names.
 
 Standalone addresses are for addresses not managed as a member of a cluster network: external
 VIPs, cloud/load-balancer addresses, endpoint-only addresses, node-local interface addresses,
-or network-independent types such as Unix sockets. A configured interface address may be
-standalone, but it supplies its prefix manually:
+inferred addresses, or network-independent types such as Unix sockets. A configured interface
+address may be standalone, but it supplies its prefix manually; an inference declaration adopts
+the existing interface address/prefix and needs no network:
 
 ```nix
 machines.vm0.network.ipv4.interface.lo.addresses.loopback = {
@@ -284,11 +285,16 @@ machines.vm0.network.ipv4.interface.lo.addresses.loopback = {
   prefixLength = 8;
   intents.visibility = "loopback";
 };
+
+# the ipv4 root supplies the type/family; cidr narrows existing interface candidates
+machines.vm0.network.ipv4.inference.eth0.addresses.primary = {
+  cidr = "192.168.122.0/24";
+};
 ```
 
-Unconfigured standalone addresses (known/VIP/endpoint-only) may omit the prefix. A provider
-that configures an interface requires a prefix when standalone; a network placement forbids a
-manual prefix because it is linked from the network.
+Unconfigured standalone addresses (known/VIP/endpoint-only) and inferred addresses may omit
+the prefix. A provider that configures an interface requires a prefix when standalone; a
+network placement forbids a manual prefix because it is linked from the network.
 
 `reference` aliases must stay in the same network as their target (or both standalone); when
 network context is omitted the provider inherits the target's network. `nodeAddress` preserves

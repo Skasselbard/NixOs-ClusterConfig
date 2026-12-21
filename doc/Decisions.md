@@ -298,6 +298,11 @@ This document records design decisions that are not obvious from the code, in pa
 
 ## D16: Inference selects exactly one address
 
+> **Updated by D83:** The concrete address type/family is supplied by the network or the
+> standalone address-type root; `inference` has no `family` option. Standalone inference accepts
+> an optional `cidr`; when omitted all addresses of that concrete type are candidates and
+> `index` is the tiebreaker.
+
 **Decision:** `inference` adopts exactly one static address from an interface. `family` selects the address family, `cidr` narrows candidates by containment, and `index` is the zero-based explicit tiebreaker. `family` is required when `cidr` is absent; if both are absent, resolution is an error. There is no first-match rule, and a DHCP-only interface is an error.
 
 **Context:** interfaces can have several addresses, and IPv6 commonly does. A simple “the address of this interface” rule is not precise.
@@ -1932,3 +1937,38 @@ field in the generic provider schema.
 - The framework provider schema stays address-type agnostic.
 - Provider-specific placement rules can validate before provider modules are injected.
 - `requiresPrefix` is removed; configured-interface providers use `validateDeclaration`.
+
+
+## D83: Standalone inference uses framework-supplied address types
+
+**Decision:** `inference` supports standalone declarations under
+`network.<addressType>.inference...` without a cluster network. The framework supplies the
+concrete address type/family from the network's `addressType` or the standalone
+`network.ipv4`/`network.ipv6` root; inference has no `family` option and never infers family
+from `cidr`. Standalone `cidr` is an optional candidate filter; a network membership uses the
+network CIDR and rejects a leaf `cidr`. Exactly one candidate is required or `index` chooses
+one. Standalone resolved `prefixLength` comes from the selected evaluated interface address;
+network-bound resolved `prefixLength` comes from the network-derived field. Inference leaves
+expose selection fields (`cidr`, `index`) and framework metadata, not IP payload declaration
+options (`address`, `prefixLength`).
+
+**Reasoning:**
+
+- Family is already structural: a subnet network declares one `addressType`, and a standalone
+  address lives under `network.<addressType>`. Repeating or inferring family in the provider
+  creates a second source of truth.
+- Inference exists to adopt addresses written in plain NixOS configuration; requiring a subnet
+  network for that duplicates configuration when no network membership is needed.
+- Network-bound inference should still use the network CIDR; allowing a leaf override would let
+  the declared network and the selection filter disagree.
+- Selection-only leaves match what inference declares: which existing address to read, not an
+  address payload.
+
+**Consequences:**
+
+- Examples 01–05 use standalone inference and introduce cluster networks only in example 06.
+- Provider scopes can set `includeAddressTypeOptions = false` so address-type payload options
+  are not merged into leaves that resolve their own payload.
+- Standalone inference without `cidr` considers every evaluated interface address of the
+  concrete family; ambiguity is still an error unless `index` is supplied.
+- CIDR family mismatch against the framework-supplied address type is an error.

@@ -65,7 +65,11 @@ let
   leafOptionsFor =
     { typeNames, providerBranch }:
     let
-      typeOptions = declarationOptionsFor typeNames;
+      typeOptions =
+        if providerBranch.includeAddressTypeOptions or true then
+          declarationOptionsFor typeNames
+        else
+          { };
       providerOptions = providerBranch.addressOptions or { };
       conflicts = builtins.filter (name: builtins.hasAttr name typeOptions) (builtins.attrNames providerOptions);
     in

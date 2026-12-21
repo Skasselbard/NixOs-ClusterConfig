@@ -21,11 +21,19 @@ let # imports
     { clusterConfig }:
     let
       this = clusterConfig.clusters.this.nodes.this;
+      nodeName = this.name;
       deploymentConfig = this.deployment;
       nodeConfig = this.config;
+      hasDiskoMountScript =
+        (nodeConfig ? disko)
+        && ((nodeConfig.disko.devices or { }) != { })
+        && (nodeConfig.system.build ? mountScript);
     in
     if deploymentConfig.formatScript == null then
-      (pkgs.writeScript "formatScript" ''echo "skip formatting"'')
+      if hasDiskoMountScript then
+        nodeConfig.system.build.mountScript
+      else
+        throw "clusterConfig: ${nodeName} has deployment.formatScript = null, so create must mount existing filesystems, but no disko mount script is available. Add the disko NixOS module with disko.devices, set deployment.formatScript to disko to format, or provide a custom script that mounts the target under /mnt."
     else if deploymentConfig.formatScript == "disko" then
       (pkgs.writeScript "formatScript" nodeConfig.disko.devices._disko)
     else
@@ -40,7 +48,7 @@ in
         description = ''
           Used to format drives during a nixos-anywhere deployment and to format remotely on demand.
 
-          If set to `null` no format script will be executed while deploying nixos anywhere.
+          If set to `null` no formatting is performed. During `create`, the disko mount-only script is run when `disko.devices` is configured, so existing filesystems are mounted under `/mnt` without being formatted. A blank disk still requires `"disko"` or a custom script that formats and mounts it.
           If set to `"disko"` the default [disko](https://github.com/nix-community/disko) format script generated from the disko devices is run.
           If set to a executable script, this script is run.
 

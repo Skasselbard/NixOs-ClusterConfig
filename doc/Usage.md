@@ -27,7 +27,7 @@ nix run .#<cluster>.<machine>.create
 ```
 
 This uses [nixos-anywhere](https://github.com/nix-community/nixos-anywhere) to:
-1. Optionally run the configured format script (e.g., [disko](https://github.com/nix-community/disko))
+1. Run the configured disk script: format/mount drives (e.g., [disko](https://github.com/nix-community/disko)), or mount existing filesystems without formatting when it is `null`
 2. Install the full NixOS system configuration
 
 After installation, boot from the OS drive.

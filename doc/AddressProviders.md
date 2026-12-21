@@ -53,7 +53,10 @@ Every provider is registered under `extensions.addressProviders`. Built-in provi
 cluster modules; `clusterConfigModules.addressProviders.default` includes them and the built-in
 address types. Registering the same provider name twice is an error. A network-bound provider
 requires the network type's address type to be in its supported types; a standalone provider
-requires the root address type to be supported.
+requires the root address type to be supported. All built-in providers have a standalone mode;
+configured interface providers require an explicit standalone `prefixLength`, while `known`,
+external keepalived VIPs, and `inference` may omit one (inference reads the existing interface
+prefix).
 
 ## Placement paths
 
@@ -172,18 +175,38 @@ machines.vm0.network.networks.lan4.bridge.br0 = {
 
 Adopts an address already present in evaluated configuration, without configuring it.
 
+Standalone node address (no cluster network required):
+
+```nix
+machines.vm0.network.ipv4.inference.eth0.addresses.primary = {
+  cidr = "192.168.122.0/24"; # optional candidate filter
+  index = 0;                 # optional tiebreaker
+  tags = [ "web" ];
+};
+```
+
+Network-bound node address:
+
 ```nix
 machines.vm0.network.networks.lan4.inference.eth0.addresses.primary = {
   index = 0; # optional tiebreaker
 };
 ```
 
-When declared inside a network membership, candidates are interface addresses of the network's
-`addressType` that fall inside the subnet CIDR (containment uses the evaluated interface prefix,
-matching network address type). `index` is an optional zero-based tiebreaker; without it exactly
-one candidate is required. A missing candidate is an error listing candidates and pointing at
-names for DHCP/dynamic addresses. Inference does not accept standalone declarations without a
-network because membership supplies the CIDR/type to select and validate.
+- The framework supplies the concrete address type/family: a network membership supplies the
+  network's `addressType` and CIDR; a standalone declaration gets its type/family from the
+  `network.<addressType>` root (`ipv4`/`ipv6`). Inference has no `family` option and never
+  infers family from `cidr`.
+- In standalone placement, `cidr` is an optional candidate filter. Without it, every evaluated
+  interface address of the concrete family is a candidate. In a network membership the network
+  CIDR is used and a leaf `cidr` is rejected because the network is the single source of truth.
+- `index` is an optional zero-based tiebreaker; without it exactly one candidate is required.
+  A missing candidate is an error listing candidates and pointing at names for DHCP/dynamic
+  addresses.
+- Standalone resolved `prefixLength` comes from the selected evaluated interface address;
+  network-bound resolved `prefixLength` comes from the network-derived address field.
+- Inference leaves declare only selection fields (`cidr`, `index`) and framework metadata;
+  the IP address payload (`address`, `prefixLength`) is not a declaration field for inference.
 
 ## `known`
 
@@ -252,8 +275,9 @@ machines.cp1.network.networks.lan4.keepalived.api = {
   Cluster VIP addresses in a network use the subnet type/prefix; standalone VIPs require
   explicit `prefixLength`. The same keepalived input can span networks; its shared input
   options merge and each VIP retains its network context.
-- Node participation must reference a network membership; the cluster VIP and node router share
-  the input name and network.
+- Node participation uses the matching network membership, or the matching standalone
+  address-type root when the VIP is standalone; the cluster VIP and node router share the input
+  name and placement network context.
   
 ## `nodeAddress`
 

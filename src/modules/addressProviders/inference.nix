@@ -5,8 +5,18 @@ let
   cidr = clusterlib.network.cidr;
 
   addressOptions = {
+    cidr = lib.mkOption {
+      description = ''
+        Optional CIDR filter for candidate interface addresses. In a network
+        membership the network CIDR is used and a leaf cidr is rejected;
+        standalone declarations may set it to narrow candidates.
+      '';
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+    };
+
     index = lib.mkOption {
-      description = "Zero-based tiebreaker after network address-type/CIDR filtering.";
+      description = "Zero-based tiebreaker after address-type/CIDR filtering.";
       type = lib.types.nullOr lib.types.int;
       default = null;
     };
@@ -26,9 +36,17 @@ in
   config.extensions.addressProviders.inference = {
     addressTypes = [ "ipv4" "ipv6" ];
 
+    validateDeclaration =
+      { placement, declaration, ... }:
+      if placement == "network" && (declaration.cidr or null) != null then
+        throw "clusterConfig: inference address declarations inside a network must not set cidr; the network supplies it"
+      else
+        true;
+
     node = {
       inputOptions = { };
       addressOptions = addressOptions;
+      includeAddressTypeOptions = false;
       modules = [ ];
 
       resolve =
@@ -55,12 +73,18 @@ in
               network = context.network or null;
               addressType = context.addressType;
               networkDefinition = context.networkDefinition or null;
-              parsedCidr =
-                if networkDefinition == null then null
-                else cidr.parse networkDefinition.cidr;
-              familyMismatch =
-                parsedCidr != null
-                && ((if parsedCidr.family == "ipv6" then "ipv6" else "ipv4") != addressType);
+              declaredCidr = address.cidr or null;
+              cidrValue =
+                if networkDefinition != null then networkDefinition.cidr else declaredCidr;
+              parsedCidr = if cidrValue == null then null else cidr.parse cidrValue;
+              cidrFamily =
+                if parsedCidr == null then
+                  null
+                else if parsedCidr.family == "ipv6" then
+                  "ipv6"
+                else
+                  "ipv4";
+              familyMismatch = parsedCidr != null && cidrFamily != addressType;
               interfaceAddresses =
                 if addressType == "ipv4" then
                   interface.ipv4.addresses or [ ]
@@ -76,16 +100,28 @@ in
               dhcp = interface.useDHCP or null;
               effectiveDhcp = if dhcp == null then nodeConfig.networking.useDHCP or false else dhcp;
               scopeText =
-                if network == null then
-                  addressType
+                if network != null then
+                  "${addressType} address within subnet '${network}' (${networkDefinition.cidr})"
+                else if declaredCidr != null then
+                  "${addressType} address within ${declaredCidr}"
                 else
-                  "${addressType} address within subnet '${network}' (${networkDefinition.cidr})";
+                  "${addressType} address on interface '${input}'";
               error = message: throw "inference.${input}.addresses.${name}: ${message}";
+              resultFor =
+                selected:
+                {
+                  inherit (selected) address;
+                  prefixLength =
+                    if network == null then selected.prefixLength else address.prefixLength;
+                };
             in
-            if network == null then
-              error "standalone inference is not supported; declare inference inside a network membership"
-            else if familyMismatch then
-              error "network address type '${addressType}' does not match cidr '${networkDefinition.cidr}'"
+            if familyMismatch then
+              error (
+                if network != null then
+                  "network address type '${addressType}' does not match cidr '${networkDefinition.cidr}'"
+                else
+                  "address type '${addressType}' does not match cidr '${declaredCidr}' (${cidrFamily})"
+              )
             else if candidates == [ ] then
               error (
                 "expected exactly one ${scopeText}, found none"
@@ -95,23 +131,11 @@ in
               if address.index < 0 || address.index >= builtins.length candidates then
                 error "index ${toString address.index} is out of range; found ${formatCandidates candidates}"
               else
-                let
-                  selected = builtins.elemAt candidates address.index;
-                in
-                {
-                  inherit (selected) address;
-                  inherit (address) prefixLength;
-                }
+                resultFor (builtins.elemAt candidates address.index)
             else if builtins.length candidates != 1 then
               error "expected exactly one ${scopeText}, found ${toString (builtins.length candidates)}: ${formatCandidates candidates}"
             else
-              let
-                selected = builtins.head candidates;
-              in
-              {
-                inherit (selected) address;
-                inherit (address) prefixLength;
-              };
+              resultFor (builtins.head candidates);
         in
         {
           addresses = lib.mapAttrs resolveOne providerConfig.${input}.addresses;
