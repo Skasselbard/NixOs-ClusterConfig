@@ -3325,7 +3325,18 @@ in
       && clusterLib.network.cidr.contains
         (clusterLib.network.cidr.parse "10.0.0.0/24")
         "ipv4"
-        "10.0.0.7";
+        "10.0.0.7"
+      && clusterLib.network.cidr.widthOf "ipv6" == 128
+      && clusterLib.network.cidr.familyOfAddressType "ipv6" == "ipv6"
+      && clusterLib.network.cidr.format {
+        address = "10.0.0.7";
+        prefixLength = 24;
+      } == "10.0.0.7/24"
+      && !(clusterLib.network.cidr.tryParse "not-a-cidr").success
+      && (clusterLib.network.cidr.tryParseAddress {
+        family = "ipv4";
+        value = "10.0.0.7";
+      }).success;
 
     # ── routes: hostRoutes escape hatch ──
     routeLiteral =

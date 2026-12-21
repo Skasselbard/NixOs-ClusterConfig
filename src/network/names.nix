@@ -12,6 +12,7 @@ let
   lists = lib.lists;
 
   helpers = import ./endpointHelpers.nix { inherit lib; };
+  networkLib = import ./lib.nix { inherit lib; };
 
   frameworkNameFields = [
     "cluster"
@@ -22,7 +23,7 @@ let
     "nodes"
   ];
 
-  sortedNames = names: lib.sort builtins.lessThan names;
+  inherit (networkLib.get) sortedNames;
 
   typeSpecific = entry: removeAttrs entry frameworkNameFields;
 
@@ -163,18 +164,6 @@ let
       ) (builtins.attrNames services)
     );
 
-  nodeDefinitionFor =
-    { config, clusterName, nodeName }:
-    let
-      clusterDefinition = config.domain.clusters.${clusterName};
-    in
-    if builtins.hasAttr nodeName clusterDefinition.machines then
-      clusterDefinition.machines.${nodeName}
-    else if builtins.hasAttr nodeName (clusterDefinition.vms or { }) then
-      clusterDefinition.vms.${nodeName}
-    else
-      throw "clusterConfig: node '${nodeName}' does not exist in cluster '${clusterName}'";
-
   # Build node-name contributions from a node's declaration and its resolved
   # IP addresses. Node names are an intrinsic source: they are not endpoints,
   # but they share the same aggregate and provider contract.
@@ -187,28 +176,24 @@ let
       node,
     }:
     let
-      nodeDefinition = nodeDefinitionFor { inherit config clusterName nodeName; };
+      nodeDefinition = networkLib.get.nodeDefinition { inherit config clusterName nodeName; };
       nameDeclarations = nodeDefinition.network.name or { };
-      addressView = node.network.addresses or { };
-      addressTypeNames = builtins.filter (
-        typeName:
-        let
-          typeDef = config.extensions.addressTypes.${typeName} or { };
-        in
-        (typeDef.resolvedOptions or { }) ? address
-      ) (builtins.attrNames config.extensions.addressTypes);
-      typedEntries = lib.concatMap (
-        typeName:
-        lib.mapAttrsToList (
-          name: value:
-          {
-            inherit name typeName;
-            value = value // { addressType = typeName; };
-          }
-        ) (addressView.${typeName} or { })
-      ) addressTypeNames;
       nodeAddresses = builtins.listToAttrs (
-        map (entry: { inherit (entry) name; value = entry.value; }) typedEntries
+        map (
+          entry:
+          {
+            inherit (entry) name;
+            value = entry.value // { addressType = entry.type; };
+          }
+        ) (
+          builtins.filter (
+            entry:
+            let
+              typeDef = config.extensions.addressTypes.${entry.type} or { };
+            in
+            (typeDef.resolvedOptions or { }) ? address
+          ) (networkLib.get.addressEntries (node.network.addresses or { }))
+        )
       );
       visibilityOf = address: address.intents.visibility or "cluster";
       eligibleAddressNames = builtins.attrNames (

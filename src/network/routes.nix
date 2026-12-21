@@ -10,51 +10,24 @@
 let
 
   cidr = import ./cidr.nix { inherit lib; };
+  networkLib = import ./lib.nix { inherit lib; };
+  routeOptions = import ../options/routeOptions.nix { inherit lib; };
 
   attrsets = lib.attrsets;
   lists = lib.lists;
 
-  sortedNames = names: lib.sort builtins.lessThan names;
-
-  allowedOptionKeys = [
-    "scope"
-    "src"
-    "mtu"
-    "advmss"
-    "initcwnd"
-    "initrwnd"
-    "hoplimit"
-    "congctl"
-    "quickack"
-  ];
-
-  reservedOptionKeys = [
-    "table"
-    "onlink"
-    "via"
-    "dev"
-    "nexthop"
-    "nexthops"
-    "proto"
-  ];
+  inherit (networkLib.get) sortedNames;
+  inherit (routeOptions) allowedOptionKeys reservedOptionKeys;
 
   optionValuePattern = "[A-Za-z0-9_.:/@%+-]*";
 
-  looksLikeIp = value: builtins.match "^[0-9.]+$" value != null || lib.hasInfix ":" value;
-
-  familyOfAddressType = addressType: if addressType == "ipv6" then "ipv6" else "ipv4";
+  familyOfAddressType = cidr.familyOfAddressType;
 
   parseHostAddress =
     { value, routeName, scopeLabel }:
     let
       family = if lib.hasInfix ":" value then "ipv6" else "ipv4";
-      width = if family == "ipv6" then 128 else 32;
-      parsed = builtins.tryEval (
-        let
-          result = cidr.parse "${value}/${toString width}";
-        in
-        builtins.deepSeq result.bits result
-      );
+      parsed = cidr.tryParseAddress { inherit family value; };
     in
     if lib.hasInfix "/" value then
       throw "clusterConfig: route '${routeName}' in ${scopeLabel} has next hop ip '${value}', which is a prefix. A next hop is a single host address; use `destination` for a prefix"
@@ -67,17 +40,23 @@ let
     else
       family;
 
-  validateOptions =
-    { routeName, scopeLabel, options }:
+  routeOptionViolations =
+    { options }:
     let
       optionKeys = builtins.attrNames options;
-      unknownKeys = builtins.filter (
-        key: !(builtins.elem key allowedOptionKeys)
-      ) optionKeys;
+    in
+    {
       reservedKeys = builtins.filter (key: builtins.elem key reservedOptionKeys) optionKeys;
+      unknownKeys = builtins.filter (key: !(builtins.elem key allowedOptionKeys)) optionKeys;
       badValues = builtins.filter (
         key: builtins.match optionValuePattern options.${key} == null
       ) optionKeys;
+    };
+
+  validateOptions =
+    { routeName, scopeLabel, options }:
+    let
+      inherit (routeOptionViolations { inherit options; }) reservedKeys unknownKeys badValues;
     in
     if reservedKeys != [ ] then
       throw "clusterConfig: route '${routeName}' in ${scopeLabel} sets reserved option(s) ${
@@ -108,7 +87,7 @@ let
         address:
         {
           inherit (address) name;
-          family = if (address.addressType or null) == "ipv6" then "ipv6" else "ipv4";
+          family = familyOfAddressType (address.addressType or null);
           inherit (address) address;
           inherit (address) prefixLength;
         }
@@ -166,10 +145,13 @@ let
         || lists.any (
           prefix:
           let
-            prefixFamily = if (prefix.addressType or null) == "ipv6" then "ipv6" else "ipv4";
+            prefixFamily = familyOfAddressType (prefix.addressType or null);
           in
           prefixFamily == chosen.family
-          && cidr.contains (cidr.parse "${prefix.address}/${toString prefix.prefixLength}") chosen.family chosen.address
+          && cidr.contains (cidr.parse (cidr.format {
+            address = prefix.address;
+            prefixLength = prefix.prefixLength;
+          })) chosen.family chosen.address
         ) devicePrefixes;
     in
     {
@@ -296,7 +278,7 @@ let
             in
             target.typeName == "subnet"
             && target.addressType == networkDeclaration.addressType
-            && lists.all (tag: builtins.elem tag (target.declaration.tags or [ ])) wanted
+            && networkLib.selectors.matchesTags wanted target.declaration
           ) networkNames;
         in
         if matches == [ ] then
@@ -351,8 +333,7 @@ let
             clusterEntries = map (name: { inherit name; entry = clusterAddresses.${name}; scope = "cluster"; }) (builtins.attrNames clusterAddresses);
           in
           builtins.filter (
-            candidate:
-            lists.all (tag: builtins.elem tag (candidate.entry.tags or [ ])) wantedTags
+            candidate: networkLib.selectors.matchesTags wantedTags candidate.entry
           ) (nodeEntries ++ clusterEntries);
       candidates = if wantedAddress != null then allCandidates else tagCandidates;
       describe =
@@ -511,6 +492,7 @@ in
     parseHostAddress
     resolveHostRoutes
     resolveNetworkRoute
+    routeOptionViolations
     validateOptions
     ;
 }

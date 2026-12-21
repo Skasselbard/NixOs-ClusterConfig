@@ -14,6 +14,14 @@ let
   toInt = lib.toInt;
   fromHexString = lib.fromHexString;
 
+  familyOfAddressType = addressType: if addressType == "ipv6" then "ipv6" else "ipv4";
+
+  widthOf = family: if family == "ipv6" then 128 else 32;
+
+  format =
+    { address, prefixLength }:
+    "${toString address}/${toString prefixLength}";
+
   pow2 =
     exponent:
     if exponent == 0 then
@@ -93,7 +101,7 @@ let
         address = builtins.elemAt parts 0;
         prefixText = builtins.elemAt parts 1;
         family = if hasInfix ":" address then "ipv6" else "ipv4";
-        width = if family == "ipv6" then 128 else 32;
+        width = widthOf family;
         prefixLength =
           if builtins.match "^(0|[1-9][0-9]{0,2})$" prefixText == null then
             throw "invalid prefix length '${prefixText}' in CIDR '${value}'"
@@ -114,6 +122,19 @@ let
         bits = addressBits family address;
       };
 
+  tryParse =
+    value:
+    builtins.tryEval (
+      let
+        result = parse value;
+      in
+      builtins.deepSeq result.bits result
+    );
+
+  tryParseAddress =
+    { family, value }:
+    tryParse (format { address = value; prefixLength = widthOf family; });
+
   contains =
     cidr: family: address:
     prefixMatches cidr.prefixLength cidr.bits (addressBits family address);
@@ -122,6 +143,11 @@ in
 {
   inherit
     contains
+    familyOfAddressType
+    format
     parse
+    tryParse
+    tryParseAddress
+    widthOf
     ;
 }

@@ -7,20 +7,7 @@
 
 let
 
-  sortedNames = names: lib.sort builtins.lessThan names;
-
-  flattenAddresses =
-    addresses:
-    lib.concatMap (
-      typeName:
-      lib.mapAttrsToList (
-        name: entry:
-        entry // {
-          inherit name;
-          addressType = typeName;
-        }
-      ) (addresses.${typeName} or { })
-    ) (sortedNames (builtins.attrNames addresses));
+  networkLib = import ./lib.nix { inherit lib; };
 
   resolve =
     { clusterConfig, clusterName, nodeName, targetHost }:
@@ -40,14 +27,12 @@ let
         cluster = clusterConfig.clusters.${clusterName} or { };
         node = (cluster.nodes or { }).${nodeName} or { };
         addresses = (node.network or { }).addresses or { };
-        flat = flattenAddresses addresses;
+        flat = map networkLib.get.flatAddressEntry (networkLib.get.addressEntries addresses);
         candidates =
           if hasAddress then
             builtins.filter (address: address.name == selector.address) flat
           else
-            builtins.filter (
-              address: lib.all (tag: builtins.elem tag (address.tags or [ ])) tags
-            ) flat;
+            builtins.filter (address: networkLib.selectors.matchesTags tags address) flat;
         describe =
           address:
           "${address.name} (${address.addressType} ${address.address or "<no address>"})";

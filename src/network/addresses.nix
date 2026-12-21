@@ -9,7 +9,6 @@
 
 let
 
-  attrsets = lib.attrsets;
   lists = lib.lists;
 
   filter = builtins.filter;
@@ -17,17 +16,12 @@ let
   elem = builtins.elem;
   isAttrs = builtins.isAttrs;
 
-  sortedNames = names: lib.sort builtins.lessThan names;
-
+  networkLib = import ./lib.nix { inherit lib; };
   placements = import ./providerPlacements.nix { inherit lib; };
 
-  metadataFields = [
-    "provider"
-    "input"
-    "network"
-    "tags"
-    "intents"
-  ];
+  inherit (networkLib.get) sortedNames duplicates;
+
+  metadataFields = networkLib.metadata.addressFields;
 
   payloadOf = entry: builtins.removeAttrs entry.value metadataFields;
 
@@ -42,16 +36,10 @@ let
 
   getNodeDefinition =
     config: clusterName: nodeName:
-    let
-      cluster = config.domain.clusters.${clusterName}
-        or (throw "clusterConfig: cluster '${clusterName}' does not exist");
-    in
-    if cluster.machines ? ${nodeName} then
-      cluster.machines.${nodeName}
-    else if (cluster.vms or { }) ? ${nodeName} then
-      cluster.vms.${nodeName}
-    else
-      throw "resolveAddress: node '${nodeName}' does not exist in cluster '${clusterName}'";
+    networkLib.get.nodeDefinition {
+      inherit config clusterName nodeName;
+      errorPrefix = "resolveAddress";
+    };
 
   resolveScope =
     {
@@ -66,18 +54,18 @@ let
     let
       typeDefinition =
         addressTypeName:
-        config.extensions.addressTypes.${addressTypeName}
-        or (throw "clusterConfig: unregistered address type '${addressTypeName}'");
+        networkLib.get.addressType {
+          inherit config;
+          name = addressTypeName;
+        };
 
       normalizePayload =
         { providerName, name, addressType, payload }:
-        let
-          validator = (typeDefinition addressType).validate;
-        in
-        if validator == null then
-          payload
-        else
-          validator { inherit providerName name payload; };
+        networkLib.validate.hook {
+          validator = (typeDefinition addressType).validate or null;
+          args = { inherit providerName name payload; };
+          fallback = payload;
+        };
 
       callResolve =
         {
@@ -118,11 +106,11 @@ let
           resolvedNames = sortedNames (attrNames resolvedAddresses);
           missing = filter (name: !(elem name resolvedNames)) declaredNames;
           extra = filter (name: !(elem name declaredNames)) resolvedNames;
-          label =
-            if groupScope == "node" then
-              "node '${nodeName}' in cluster '${clusterName}'"
-            else
-              "cluster '${clusterName}'";
+          label = networkLib.get.scopeLabel {
+            scope = groupScope;
+            inherit clusterName;
+            nodeName = if groupScope == "node" then nodeName else null;
+          };
         in
         if missing != [ ] then
           throw "address provider '${group.providerName}' did not resolve declared address(es) in ${label}: ${lib.concatStringsSep ", " missing}"
@@ -132,9 +120,15 @@ let
           resolvedAddresses;
 
       buildEntry =
-        { group, context, normalized }:
+        {
+          group,
+          context,
+          name,
+          payload,
+          addressType ? context.addressType,
+        }:
         let
-          declaration = group.addresses.${normalized.name or ""} or { };
+          declaration = group.addresses.${name};
           resolved =
             metadataOf declaration
             // {
@@ -142,11 +136,14 @@ let
               input = group.input;
               network = context.network or null;
             }
-            // normalized.payload;
+            // payload;
           validated =
             if context.placement == "network" then
               let
-                networkTypeDef = config.extensions.networkTypes.${context.networkType};
+                networkTypeDef = networkLib.get.networkType {
+                  inherit config;
+                  name = context.networkType;
+                };
                 networkWithName = context.networkDefinition // { name = context.network; };
               in
               if networkTypeDef.validateAddress == null then
@@ -160,8 +157,10 @@ let
               resolved;
         in
         {
-          type = context.addressType;
+          inherit name;
+          type = addressType;
           value = validated;
+          inherit context;
         };
 
       resolveConcreteGroup =
@@ -178,39 +177,10 @@ let
               inherit name payload;
               addressType = context.addressType;
             };
-            declaration = group.addresses.${name};
-            entry = {
-              type = context.addressType;
-              value =
-                metadataOf declaration
-                // {
-                  provider = group.providerName;
-                  input = group.input;
-                  network = context.network or null;
-                }
-                // normalizedPayload;
-            };
-            validated =
-              if context.placement == "network" then
-                let
-                  networkTypeDef = config.extensions.networkTypes.${context.networkType};
-                  networkWithName = context.networkDefinition // { name = context.network; };
-                in
-                if networkTypeDef.validateAddress == null then
-                  entry.value
-                else
-                  networkTypeDef.validateAddress {
-                    network = networkWithName;
-                    address = entry.value;
-                  }
-              else
-                entry.value;
           in
-          {
-            inherit name;
-            type = context.addressType;
-            value = validated;
-            context = context;
+          buildEntry {
+            inherit group context name;
+            payload = normalizedPayload;
           }
         ) resolvedAddresses;
 
@@ -246,39 +216,11 @@ let
                 addressType = context.addressType;
                 payload = wrapper.payload;
               };
-              declaration = group.addresses.${name};
-              entry = {
-                type = wrapperType;
-                value =
-                  metadataOf declaration
-                  // {
-                    provider = group.providerName;
-                    input = group.input;
-                    network = context.network or null;
-                  }
-                  // normalizedPayload;
-              };
-              validated =
-                if context.placement == "network" then
-                  let
-                    networkTypeDef = config.extensions.networkTypes.${context.networkType};
-                    networkWithName = context.networkDefinition // { name = context.network; };
-                  in
-                  if networkTypeDef.validateAddress == null then
-                    entry.value
-                  else
-                    networkTypeDef.validateAddress {
-                      network = networkWithName;
-                      address = entry.value;
-                    }
-                else
-                  entry.value;
             in
-            {
-              inherit name;
-              type = wrapperType;
-              value = validated;
-              context = context;
+            buildEntry {
+              inherit group context name;
+              addressType = wrapperType;
+              payload = normalizedPayload;
             }
         ) resolvedAddresses;
 
@@ -317,11 +259,11 @@ let
           aliasNames = lists.unique (
             lists.concatMap (group: attrNames group.addresses) aliasGroups
           );
-          targetLabel =
-            if targetScope == "node" then
-              "node '${targetNodeName}' in cluster '${clusterName}'"
-            else
-              "cluster '${clusterName}'";
+          targetLabel = networkLib.get.scopeLabel {
+            scope = targetScope;
+            inherit clusterName;
+            nodeName = if targetScope == "node" then targetNodeName else null;
+          };
         in
         {
           inherit resolved aliasNames targetLabel;
@@ -396,16 +338,13 @@ let
       ) aliasGroups;
       allEntries = concreteEntries ++ aliasEntries;
       entryNames = map (entry: entry.name) allEntries;
-      duplicateNames = lib.unique (
-        builtins.filter (
-          name: builtins.length (builtins.filter (other: other == name) entryNames) > 1
-        ) entryNames
-      );
+      duplicateNames = duplicates entryNames;
     in
     if duplicateNames != [ ] then
-      throw "clusterConfig: duplicate ${scope} address name '${builtins.head duplicateNames}' in ${
-        if scope == "node" then "node '${nodeName}' of cluster '${clusterName}'" else "cluster '${clusterName}'"
-      }"
+      throw "clusterConfig: duplicate ${scope} address name '${builtins.head duplicateNames}' in ${networkLib.get.scopeLabel {
+        scope = scope;
+        inherit clusterName nodeName;
+      }}"
     else
       lib.foldl' (
         state: entry:

@@ -8,6 +8,7 @@
 
 let
   ip = clusterlib.network.ip;
+  networkLib = import ../../network/lib.nix { inherit lib; };
   placements = import ../../network/providerPlacements.nix { inherit lib; };
   mkOption = lib.mkOption;
 
@@ -19,12 +20,14 @@ let
   enum = lib.types.enum;
   ints = lib.types.ints;
 
-  sortedNames = names: lib.sort builtins.lessThan names;
+  inherit (networkLib.get) sortedNames;
 
   clusterDefinition =
     clusterName:
-    config.domain.clusters.${clusterName}
-    or (throw "keepalived: cluster '${clusterName}' does not exist");
+    networkLib.get.cluster {
+      inherit config clusterName;
+      errorPrefix = "keepalived";
+    };
 
   nodeDefinitions = clusterName:
     let
@@ -118,9 +121,7 @@ let
         ) names
       );
       explicitValues = lib.filter (value: value != null) (lib.attrValues explicitMap);
-      duplicateValues = lib.filter (
-        value: builtins.length (lib.filter (other: other == value) explicitValues) > 1
-      ) (lib.unique explicitValues);
+      duplicateValues = networkLib.get.duplicates explicitValues;
       omitted = lib.filter (name: explicitMap.${name} == null) names;
       free = lib.filter (value: !(builtins.elem value explicitValues)) (
         lib.reverseList (lib.range 0 255)
@@ -154,9 +155,7 @@ let
         ) inputs
       );
       explicitValues = lib.filter (value: value != null) (lib.attrValues explicitMap);
-      duplicateValues = lib.filter (
-        value: builtins.length (lib.filter (other: other == value) explicitValues) > 1
-      ) (lib.unique explicitValues);
+      duplicateValues = networkLib.get.duplicates explicitValues;
       omitted = lib.filter (input: explicitMap.${input} == null) inputs;
       free = lib.filter (value: !(builtins.elem value explicitValues)) (lib.range 1 255);
       explicitEntries = lib.filter (input: explicitMap.${input} != null) inputs;
@@ -195,7 +194,7 @@ let
       if (address.address or null) == null || (address.prefixLength or null) == null then
         [ ]
       else
-        [ { addr = "${address.address}/${toString address.prefixLength}"; } ]
+        [ { addr = networkLib.cidr.format { inherit (address) address prefixLength; }; } ]
     ) (lib.attrValues addresses);
 
   extraConfigFor =

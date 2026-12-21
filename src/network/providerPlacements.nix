@@ -9,48 +9,20 @@ let
   attrsets = lib.attrsets;
   lists = lib.lists;
 
+  networkLib = import ./lib.nix { inherit lib; };
+
   attrNames = builtins.attrNames;
   isAttrs = builtins.isAttrs;
   isOption = value: isAttrs value && (value._type or null) == "option";
 
-  sortedNames = names: lib.sort builtins.lessThan names;
-
-  networkDefinitions =
-    { config, clusterName }:
-    let
-      cluster = config.domain.clusters.${clusterName}
-        or (throw "clusterConfig: cluster '${clusterName}' does not exist");
-      networks = (cluster.network or { }).networks or { };
-      networkTypes = config.extensions.networkTypes;
-      entries = lists.concatMap (
-        typeName:
-        let
-          declarations = networks.${typeName} or { };
-        in
-        map (
-          name:
-          let
-            declaration = declarations.${name};
-          in
-          {
-            inherit name typeName declaration;
-            addressType = declaration.addressType or null;
-          }
-        ) (sortedNames (attrNames declarations))
-      ) (attrNames networkTypes);
-    in
-    lib.foldl' (
-      state: entry:
-      if state ? ${entry.name} then
-        throw "clusterConfig: network name '${entry.name}' is declared more than once in cluster '${clusterName}' (types '${state.${entry.name}.typeName}' and '${entry.typeName}')"
-      else
-        state // { ${entry.name} = entry; }
-    ) { } entries;
+  inherit (networkLib.get) sortedNames networkDefinitions;
 
   definitionByAddressType =
     config: addressTypeName:
-    config.extensions.addressTypes.${addressTypeName}
-    or (throw "clusterConfig: unregistered address type '${addressTypeName}'");
+    networkLib.get.addressType {
+      inherit config;
+      name = addressTypeName;
+    };
 
   enrichPlacementAddresses =
     { config, providerName, provider, context, addresses, input ? null }:
@@ -58,8 +30,10 @@ let
       typeDefinition = definitionByAddressType config context.addressType;
       networkTypeDefinition =
         if context.placement == "network" then
-          config.extensions.networkTypes.${context.networkType}
-          or (throw "clusterConfig: unregistered network type '${context.networkType}'")
+          networkLib.get.networkType {
+            inherit config;
+            name = context.networkType;
+          }
         else
           null;
       allowPlacement = builtins.elem context.placement (typeDefinition.placements or [ ]);
@@ -123,19 +97,19 @@ let
                 addressType = context.addressType;
                 network = context.network or null;
               };
-            hookResult =
-              if provider.validateDeclaration == null then
-                true
-              else
-                provider.validateDeclaration {
-                  inherit providerName input;
-                  scope = context.scope or null;
-                  placement = context.placement;
-                  addressType = context.addressType;
-                  network = context.network or null;
-                  networkDefinition = context.networkDefinition or null;
-                  declaration = enrichedDeclaration;
-                };
+            hookResult = networkLib.validate.hook {
+              validator = provider.validateDeclaration or null;
+              args = {
+                inherit providerName input;
+                scope = context.scope or null;
+                placement = context.placement;
+                addressType = context.addressType;
+                network = context.network or null;
+                networkDefinition = context.networkDefinition or null;
+                declaration = enrichedDeclaration;
+              };
+              fallback = true;
+            };
           in
           if hookResult == false then
             throw "clusterConfig: address '${name}' from provider '${providerName}' was rejected by its validateDeclaration hook"
@@ -243,9 +217,11 @@ let
           lists.concatMap (
             membershipName:
             let
-              networkEntry =
-                networks.${membershipName}
-                or (throw "clusterConfig: node '${nodeName}' in cluster '${clusterName}' belongs to unknown network '${membershipName}'");
+              networkEntry = networkLib.get.membershipNetwork {
+                definitions = networks;
+                inherit clusterName nodeName;
+                networkName = membershipName;
+              };
               context = {
                 scope = "node";
                 placement = "network";

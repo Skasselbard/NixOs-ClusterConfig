@@ -12,30 +12,6 @@ let
 
   helpers = import ../../network/endpointHelpers.nix { inherit lib; };
 
-  literalDnsNames =
-    endpoint:
-    let
-      canonical = helpers.validateDnsName endpoint.hostname;
-      aliasEntries = builtins.listToAttrs (
-        map (alias: {
-          name = helpers.validateDnsName alias;
-          value = {
-            canonical = false;
-            aliases = [ ];
-            aliasOf = canonical;
-          };
-        }) endpoint.aliases
-      );
-    in
-    {
-      ${canonical} = {
-        canonical = true;
-        aliases = endpoint.aliases;
-        aliasOf = null;
-      };
-    }
-    // aliasEntries;
-
 in
 {
   config.extensions.endpointTypes.hostname = {
@@ -83,7 +59,10 @@ in
             }
           ];
           names = {
-            dns = literalDnsNames endpoint;
+            dns = helpers.dnsNameEntries {
+              canonical = endpoint.hostname;
+              aliases = endpoint.aliases;
+            };
           };
           nodeData = builtins.listToAttrs (
             map (nodeName: {
@@ -94,7 +73,7 @@ in
                   acceptedTypes = helpers.ipFamilies;
                 };
               };
-            }) (lib.sort builtins.lessThan (builtins.attrNames servingNodes))
+            }) (helpers.sortedNames (builtins.attrNames servingNodes))
           );
           visibility = "cluster";
         };

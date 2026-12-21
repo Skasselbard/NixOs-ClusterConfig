@@ -5,23 +5,12 @@
 
 let
 
-  visibilityOrder = {
-    loopback = 0;
-    node = 1;
-    cluster = 2;
-    site = 3;
-    public = 4;
-  };
+  networkLib = import ./lib.nix { inherit lib; };
 
-  visibilityValue = visibility: visibilityOrder.${visibility};
+  inherit (networkLib.get) sortedNames;
+  inherit (networkLib.visibility) minVisibility minVisibilityOf isLocalVisibility visibilityOrder;
 
-  minVisibility =
-    left: right:
-    if visibilityValue left <= visibilityValue right then left else right;
-
-  minVisibilityOf = visibilities: lib.foldl' minVisibility "public" visibilities;
-
-  isLocalVisibility = visibility: visibility == "loopback" || visibility == "node";
+  visibilityValues = networkLib.visibility.values;
 
   ipFamilies = [ "ipv4" "ipv6" ];
 
@@ -34,16 +23,9 @@ let
     else
       ipFamilies;
 
-  # Flatten the resolved address view (type -> name -> entry) into entries with
-  # their concrete type and name attached.
-  addressEntries =
-    addresses:
-    lib.concatMap (
-      typeName:
-      lib.mapAttrsToList (name: value: {
-        inherit typeName name value;
-      }) (addresses.${typeName} or { })
-    ) (builtins.attrNames addresses);
+  # Flatten the resolved address view (type -> name -> entry) into canonical
+  # { name, type, value } entries.
+  addressEntries = networkLib.get.addressEntries;
 
   selectorTags =
     selector: label:
@@ -72,20 +54,19 @@ let
       let
         tags = selectorTags selector "address";
       in
-      lib.all (tag: builtins.elem tag (entry.value.tags or [ ])) tags;
+      networkLib.selectors.matchesTags tags entry.value;
 
   describeEntries = entries: if entries == [ ] then "none" else lib.concatMapStringsSep ", " (entry: entry.name) entries;
 
-  acceptedEntries =
-    addresses: acceptedTypes: entry: builtins.elem entry.typeName acceptedTypes;
+  acceptedEntries = acceptedTypes: entry: builtins.elem entry.type acceptedTypes;
 
   resolveIpAddressMap =
     { addresses, selector, acceptedTypes, label }:
     let
       allEntries = addressEntries addresses;
-      entries = builtins.filter (acceptedEntries addresses acceptedTypes) allEntries;
+      entries = builtins.filter (acceptedEntries acceptedTypes) allEntries;
       selected = builtins.filter (matchesSelector selector) entries;
-      byType = typeName: builtins.filter (entry: entry.typeName == typeName) selected;
+      byType = typeName: builtins.filter (entry: entry.type == typeName) selected;
       resultFor =
         typeName:
         let
@@ -108,7 +89,7 @@ let
           builtins.filter (entry: entry.name == selector) allEntries
         else
           [ ];
-      available = builtins.filter (acceptedEntries addresses acceptedTypes) allEntries;
+      available = entries;
       result = lib.listToAttrs (
         map
           (typeName: {
@@ -124,7 +105,7 @@ let
       else if builtins.length selected > 1 then
         throw "endpoint: ${label} selector '${selector}' matched multiple addresses: ${lib.concatMapStringsSep ", " (entry: entry.name) selected}"
       else if otherMatches != [ ] then
-        throw "endpoint: ${label} selector '${selector}' matched address of type '${(builtins.head otherMatches).typeName}', which is not accepted by the endpoint's address types (${lib.concatStringsSep ", " acceptedTypes})"
+        throw "endpoint: ${label} selector '${selector}' matched address of type '${(builtins.head otherMatches).type}', which is not accepted by the endpoint's address types (${lib.concatStringsSep ", " acceptedTypes})"
       else
         throw "endpoint: ${label} selector matched no address; available addresses: ${describeEntries available}"
     else
@@ -347,20 +328,18 @@ let
     in
     if !(nameConfig.canonical or true) then null else validateDnsName base;
 
-  dnsNames =
-    { cluster, endpoint, service }:
+  dnsNameEntries =
+    { canonical ? null, aliases ? [ ] }:
     let
-      nameConfig = endpoint.name or { };
-      canonical = if nameConfig.canonical or true then canonicalName { inherit cluster endpoint service; } else null;
-      aliases = nameConfig.aliases or [ ];
+      canonicalName = if canonical == null then null else validateDnsName canonical;
       canonicalEntries =
-        if canonical == null then
+        if canonicalName == null then
           { }
         else
           {
-            ${canonical} = {
+            ${canonicalName} = {
               canonical = true;
-              aliases = aliases;
+              inherit aliases;
               aliasOf = null;
             };
           };
@@ -370,19 +349,25 @@ let
           value = {
             canonical = false;
             aliases = [ ];
-            aliasOf = canonical;
+            aliasOf = canonicalName;
           };
         }) aliases
       );
     in
     canonicalEntries // aliasEntries;
 
-  targetName =
+  dnsNames =
     { cluster, endpoint, service }:
     let
       nameConfig = endpoint.name or { };
+      canonical = if nameConfig.canonical or true then canonicalName { inherit cluster endpoint service; } else null;
     in
-    if nameConfig.canonical or true then canonicalName { inherit cluster endpoint service; } else null;
+    dnsNameEntries {
+      inherit canonical;
+      aliases = nameConfig.aliases or [ ];
+    };
+
+  targetName = canonicalName;
 
 in
 {
@@ -390,6 +375,7 @@ in
     acceptedTypesFor
     addressEntries
     canonicalName
+    dnsNameEntries
     dnsNames
     flattenTargetAddresses
     ipFamilies
@@ -400,6 +386,7 @@ in
     normalizeBind
     normalizeSelectedBind
     resolveBind
+    sortedNames
     resolveIpAddressMap
     targetAddressesMap
     targetName
@@ -407,5 +394,6 @@ in
     validateDnsName
     validateLocalBind
     visibilityOrder
+    visibilityValues
     ;
 }

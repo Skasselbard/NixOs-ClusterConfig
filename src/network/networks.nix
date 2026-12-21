@@ -7,34 +7,17 @@
 
 let
 
-  attrNames = builtins.attrNames;
-  elem = builtins.elem;
+  networkLib = import ./lib.nix { inherit lib; };
 
-  sortedNames = names: lib.sort builtins.lessThan names;
-
-  flattenAddresses =
-    addresses:
-    lib.concatMap (
-      typeName:
-      lib.mapAttrsToList (
-        name: entry:
-        {
-          inherit name typeName;
-          entry = entry;
-        }
-      ) (addresses.${typeName} or { })
-    ) (sortedNames (attrNames addresses));
+  inherit (networkLib.get) sortedNames;
 
   networkAddresses =
     { addressesFor, networkName }:
-    lib.listToAttrs (
-      map (
-        address:
-        {
-          inherit (address) name;
-          value = address.entry;
-        }
-      ) (builtins.filter (address: (address.entry.network or null) == networkName) (flattenAddresses addressesFor))
+    networkLib.get.addressMap (
+      networkLib.get.entriesInNetwork {
+        entries = networkLib.get.addressEntries addressesFor;
+        inherit networkName;
+      }
     );
 
   resolve =
@@ -47,83 +30,60 @@ let
       nodes,
     }:
     let
-      networkTypes = config.extensions.networkTypes;
-      declaredByType = clusterNetwork.networks or { };
-      entries = lib.concatMap (
-        typeName:
+      networkDefinitions = networkLib.get.networkDefinitions { inherit config clusterName; };
+      entries = map (
+        name:
         let
-          declarations = declaredByType.${typeName} or { };
-          typeDefinition = networkTypes.${typeName};
-        in
-        map (
-          name:
-          let
-            declaration = declarations.${name};
-            declarationOptions = typeDefinition.declarationOptions or { };
-            resolvedOptions = typeDefinition.resolvedOptions or { };
-            declarationPayload = builtins.intersectAttrs declarationOptions declaration;
-            validatedPayload =
-              if typeDefinition.validate == null then
-                declarationPayload
-              else
-                typeDefinition.validate {
-                  inherit name;
-                  payload = declarationPayload;
+          definition = networkDefinitions.${name};
+          inherit (definition) typeName declaration;
+          typeDefinition = networkLib.get.networkType { inherit config; name = typeName; };
+          validatedPayload = networkLib.validate.networkDeclaration {
+            inherit typeDefinition name declaration;
+          };
+          resolvedPayload = builtins.intersectAttrs (typeDefinition.resolvedOptions or { }) validatedPayload;
+          members = sortedNames (
+            builtins.filter (
+              nodeName:
+              let
+                nodeDef = nodeDefinitions.${nodeName};
+              in
+              ((nodeDef.network or { }).networks or { }) ? ${name}
+            ) (sortedNames (builtins.attrNames nodeDefinitions))
+          );
+          clusterGroup = networkAddresses {
+            addressesFor = clusterAddresses;
+            networkName = name;
+          };
+          nodeGroups = lib.listToAttrs (
+            map (
+              nodeName:
+              {
+                name = nodeName;
+                value = networkAddresses {
+                  addressesFor = (nodes.${nodeName}.network or { }).addresses or { };
+                  networkName = name;
                 };
-            resolvedPayload = builtins.intersectAttrs resolvedOptions validatedPayload;
-            members = sortedNames (
-              builtins.filter (
-                nodeName:
-                let
-                  nodeDef = nodeDefinitions.${nodeName};
-                in
-                ((nodeDef.network or { }).networks or { }) ? ${name}
-              ) (sortedNames (attrNames nodeDefinitions))
-            );
-            clusterGroup = networkAddresses {
-              addressesFor = clusterAddresses;
-              networkName = name;
+              }
+            ) members
+          );
+        in
+        {
+          inherit name typeName members;
+          value = resolvedPayload // {
+            type = typeName;
+            tags = declaration.tags or [ ];
+            inherit members;
+            addresses = {
+              cluster = clusterGroup;
+              nodes = nodeGroups;
             };
-            nodeGroups = lib.listToAttrs (
-              map (
-                nodeName:
-                {
-                  name = nodeName;
-                  value = networkAddresses {
-                    addressesFor = (nodes.${nodeName}.network or { }).addresses or { };
-                    networkName = name;
-                  };
-                }
-              ) members
-            );
-          in
-          {
-            inherit name typeName members;
-            value = resolvedPayload // {
-              type = typeName;
-              tags = declaration.tags or [ ];
-              inherit members;
-              addresses = {
-                cluster = clusterGroup;
-                nodes = nodeGroups;
-              };
-            };
-          }
-        ) (sortedNames (attrNames declarations))
-      ) (sortedNames (attrNames networkTypes));
-      duplicates = lib.unique (
-        lib.concatMap (
-          entry:
-          map (other: entry.name) (builtins.filter (other: other.name == entry.name && other != entry) entries)
-        ) entries
-      );
+          };
+        }
+      ) (sortedNames (builtins.attrNames networkDefinitions));
     in
-    if duplicates != [ ] then
-      throw "clusterConfig: network name '${builtins.head duplicates}' is declared more than once in cluster '${clusterName}'"
-    else
-      builtins.listToAttrs (
-        map (entry: { inherit (entry) name value; }) entries
-      );
+    builtins.listToAttrs (
+      map (entry: { inherit (entry) name value; }) entries
+    );
 
 in
 {

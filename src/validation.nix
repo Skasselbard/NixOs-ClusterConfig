@@ -1,6 +1,7 @@
 { lib, clusterlib, ... }:
 config:
 let
+  networkLib = import ./network/lib.nix { inherit lib; };
   clusters = config.domain.clusters;
   clusterNames = builtins.attrNames clusters;
   entries = lib.concatMap (
@@ -35,14 +36,8 @@ let
     "routes"
   ];
 
-  reservedNetworkDeclarationNames = [ "tags" ];
-
-  reservedNetworkResolvedNames = [
-    "type"
-    "tags"
-    "members"
-    "addresses"
-  ];
+  reservedNetworkDeclarationNames = networkLib.metadata.networkDeclarationFields;
+  reservedNetworkResolvedNames = networkLib.metadata.networkResolvedFields;
 
   reservedAddressOptionNames = [
     "addressType"
@@ -52,13 +47,7 @@ let
     "tags"
   ];
 
-  reservedResolvedAddressNames = [
-    "provider"
-    "input"
-    "intents"
-    "network"
-    "tags"
-  ];
+  reservedResolvedAddressNames = networkLib.metadata.addressFields;
 
   addressProviders = config.extensions.addressProviders;
   addressProviderNames = builtins.attrNames addressProviders;
@@ -200,60 +189,29 @@ let
             true
         )
       ]
-    ) networkTypeNames
-    ++ lib.concatMap (
-      clusterName:
-      let
-        cluster = clusters.${clusterName};
-        networkTypesByName = (cluster.network or { }).networks or { };
-        declarations = lib.concatMap (
-          typeName:
-          map (name: { inherit name typeName; }) (builtins.attrNames (networkTypesByName.${typeName} or { }))
-        ) networkTypeNames;
-        duplicateNames = lib.unique (
-          builtins.filter (
-            name: builtins.length (builtins.filter (entry: entry.name == name) declarations) > 1
-          ) (map (entry: entry.name) declarations)
-        );
-      in
-      [
-        (
-          if duplicateNames != [ ] then
-            throw "clusterConfig: network name(s) declared more than once in cluster '${clusterName}': ${
-              lib.concatStringsSep ", " duplicateNames
-            }"
-          else
-            true
-        )
-      ]
-    ) clusterNames;
+    ) networkTypeNames;
+
   networkDeclarationChecks = lib.concatMap (
     clusterName:
     let
       cluster = clusters.${clusterName};
-      networkDecls = (cluster.network or { }).networks or { };
+      networkDefinitions = networkLib.get.networkDefinitions { inherit config clusterName; };
       nodeDefinitions = (cluster.machines or { }) // (cluster.vms or { });
-      declaredNames = lib.concatMap (
-        typeName: builtins.attrNames (networkDecls.${typeName} or { })
-      ) networkTypeNames;
-      payloadChecks = lib.concatMap (
-        typeName:
+      declaredNames = builtins.attrNames networkDefinitions;
+      payloadChecks = map (
+        name:
         let
-          typeDefinition = networkTypes.${typeName};
-          declarations = networkDecls.${typeName} or { };
+          definition = networkDefinitions.${name};
+          typeDefinition = networkLib.get.networkType {
+            inherit config;
+            name = definition.typeName;
+          };
         in
-        map (
-          name:
-          let
-            declaration = declarations.${name};
-            payload = builtins.intersectAttrs (typeDefinition.declarationOptions or { }) declaration;
-          in
-          if typeDefinition.validate == null then
-            true
-          else
-            builtins.deepSeq (typeDefinition.validate { inherit name payload; }) true
-        ) (builtins.attrNames declarations)
-      ) networkTypeNames;
+        builtins.deepSeq (networkLib.validate.networkDeclaration {
+          inherit typeDefinition;
+          inherit (definition) name declaration;
+        }) true
+      ) declaredNames;
       membershipChecks = map (
         nodeName:
         let

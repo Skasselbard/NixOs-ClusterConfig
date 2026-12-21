@@ -8,9 +8,9 @@ let
   nullOr = lib.types.nullOr;
   str = lib.types.str;
 
-  width = if family == "ipv6" then 128 else 32;
-
   cidr = import ../network/cidr.nix { inherit lib; };
+
+  width = cidr.widthOf family;
 
   payloadOptions = {
     address = mkOption {
@@ -39,12 +39,10 @@ let
         ) (builtins.attrNames payload);
         address = payload.address or null;
         prefixLength = payload.prefixLength or null;
-        parsed = builtins.tryEval (
-          let
-            result = cidr.parse "${toString address}/${toString width}";
-          in
-          builtins.deepSeq result.bits result
-        );
+        parsed = cidr.tryParseAddress {
+          inherit family;
+          value = address;
+        };
       in
       if unknown != [ ] then
         throw "address '${name}' from provider '${providerName}' has unknown field(s): ${lib.concatStringsSep ", " unknown}"

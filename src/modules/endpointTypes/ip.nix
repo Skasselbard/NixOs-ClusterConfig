@@ -111,8 +111,6 @@ let
     else
       endpoint.address;
 
-  sortedNodeNames = nodes: lib.sort builtins.lessThan (builtins.attrNames nodes);
-
   nodeEntries =
     { endpoint, servingNodes, service, cluster }:
     let
@@ -160,7 +158,7 @@ let
           port = endpoint.port;
         };
       }
-    ) (sortedNodeNames servingNodes);
+    ) (helpers.sortedNames (builtins.attrNames servingNodes));
 
 in
 {
@@ -231,7 +229,7 @@ in
                   name = nodeName;
                   value = { bind = bindFor nodeName; };
                 }
-              ) (sortedNodeNames servingNodes)
+              ) (helpers.sortedNames (builtins.attrNames servingNodes))
             );
             targetName = helpers.targetName { inherit cluster endpoint service; };
             visibility = helpers.targetVisibilityOf {

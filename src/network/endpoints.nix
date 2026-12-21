@@ -10,15 +10,11 @@ let
   attrsets = lib.attrsets;
   lists = lib.lists;
 
-  visibilityValues = [
-    "loopback"
-    "node"
-    "cluster"
-    "site"
-    "public"
-  ];
+  networkLib = import ./lib.nix { inherit lib; };
+  helpers = import ./endpointHelpers.nix { inherit lib; };
 
-  sortedNames = names: lib.sort builtins.lessThan names;
+  visibilityValues = helpers.visibilityValues;
+  sortedNames = networkLib.get.sortedNames;
 
   nodeNameOf = node: if builtins.isAttrs node then node.name else node;
 
@@ -47,11 +43,15 @@ let
     in
     typeEndpoints.${endpointName} or null;
 
+  unknownServingRoles =
+    { service, registration }:
+    builtins.filter (role: !(service.roles ? ${role})) (registration.servingRoles or [ ]);
+
   servingNodeNames =
     { service, registration, serviceName, typeName, endpointName }:
     let
       roleNames = registration.servingRoles or [ ];
-      unknownRoles = builtins.filter (role: !(service.roles ? ${role})) roleNames;
+      unknownRoles = unknownServingRoles { inherit service registration; };
       roleNodeNames = lists.unique (
         lists.concatMap (role: service.roles.${role} or [ ]) roleNames
       );
@@ -141,22 +141,6 @@ let
         };
 
 
-  targetAddresses =
-    targets:
-    lib.concatMap (
-      target:
-      if builtins.isAttrs target && builtins.isAttrs (target.addresses or null) then
-        lib.concatMap (
-          typeName:
-          let
-            address = target.addresses.${typeName} or null;
-          in
-          if address == null then [ ] else [ (address // { addressType = typeName; }) ]
-        ) (builtins.attrNames target.addresses)
-      else
-        [ ]
-    ) targets;
-
   resolveEndpoint =
     {
       config,
@@ -234,7 +218,7 @@ let
         }) servingNames
       );
       managed = (typeDefinition.expose.names or { }).managed or true;
-      endpointAddresses = targetAddresses result.targets;
+      endpointAddresses = lists.concatMap helpers.flattenTargetAddresses result.targets;
       # Framework-owned name metadata is injected here. Endpoint resolvers
       # supply only type-specific fields; any copied framework fields are
       # discarded so a resolver cannot override `managed`, visibility, or the
@@ -409,8 +393,7 @@ let
   validateServingRoles =
     { service, registration, serviceName, typeName, endpointName }:
     let
-      roleNames = registration.servingRoles or [ ];
-      unknownRoles = builtins.filter (role: !(service.roles ? ${role})) roleNames;
+      unknownRoles = unknownServingRoles { inherit service registration; };
     in
     if unknownRoles != [ ] then
       throw "endpoint: ${serviceName}.${typeName}.${endpointName} references unknown service role(s): ${

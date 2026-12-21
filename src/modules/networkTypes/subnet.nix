@@ -13,18 +13,14 @@ let
 
   routeOptions = import ../../options/routeOptions.nix { inherit lib; };
   cidr = import ../../network/cidr.nix { inherit lib; };
+  routeLib = import ../../network/routes.nix { inherit lib; };
 
-  familyOf = addressType: if addressType == "ipv6" then "ipv6" else "ipv4";
+  familyOf = cidr.familyOfAddressType;
 
   parseCidr =
     { name, value }:
     let
-      parsed = builtins.tryEval (
-        let
-          result = cidr.parse value;
-        in
-        builtins.deepSeq result.bits result
-      );
+      parsed = cidr.tryParse value;
     in
     if !parsed.success then
       throw "clusterConfig: subnet network '${name}' has invalid cidr '${value}'"
@@ -47,13 +43,10 @@ let
           hasAddress = (gateway.address or null) != null;
           hasTags = (gateway.tags or [ ]) != [ ];
           count = (if hasIp then 1 else 0) + (if hasAddress then 1 else 0) + (if hasTags then 1 else 0);
-          width = if expectedFamily == "ipv6" then 128 else 32;
-          parsedIp = builtins.tryEval (
-            let
-              r = cidr.parse "${toString gateway.ip}/${toString width}";
-            in
-            builtins.deepSeq r.bits r
-          );
+          parsedIp = cidr.tryParseAddress {
+            family = expectedFamily;
+            value = gateway.ip;
+          };
         in
         if count != 1 then
           [ "gateway '${gatewayName}' must set exactly one of ip, address, or tags" ]
@@ -78,23 +71,15 @@ let
           ) namedRefs;
           hasGateway = (route.gateway or null) != null;
           hasNexthops = (route.nexthops or null) != null;
-          optionKeys = builtins.attrNames (route.options or { });
-          reservedOptions = builtins.filter (key: builtins.elem key routeOptions.reservedOptionKeys) optionKeys;
-          unknownOptions = builtins.filter (
-            key:
-            !(builtins.elem key routeOptions.allowedOptionKeys)
-            && !(builtins.elem key routeOptions.reservedOptionKeys)
-          ) optionKeys;
+          inherit (routeLib.routeOptionViolations { options = route.options or { }; })
+            reservedKeys
+            unknownKeys
+            ;
           destination = route.destination;
           destinationCheck =
             if builtins.isString destination then
               let
-                d = builtins.tryEval (
-                  let
-                    r = cidr.parse destination;
-                  in
-                  builtins.deepSeq r.bits r
-                );
+                d = cidr.tryParse destination;
               in
               if !d.success then
                 [ "route '${routeName}' has invalid destination '${destination}'" ]
@@ -111,12 +96,12 @@ let
           [ "route '${routeName}' declares neither gateway nor nexthops" ]
         else
           [ ])
-        ++ (if reservedOptions != [ ] then
-          [ "route '${routeName}' sets reserved option(s): ${lib.concatStringsSep ", " reservedOptions}" ]
+        ++ (if reservedKeys != [ ] then
+          [ "route '${routeName}' sets reserved option(s): ${lib.concatStringsSep ", " reservedKeys}" ]
         else
           [ ])
-        ++ (if unknownOptions != [ ] then
-          [ "route '${routeName}' sets unknown option(s): ${lib.concatStringsSep ", " unknownOptions}" ]
+        ++ (if unknownKeys != [ ] then
+          [ "route '${routeName}' sets unknown option(s): ${lib.concatStringsSep ", " unknownKeys}" ]
         else
           [ ])
         ++ dangling ++ destinationCheck
@@ -137,13 +122,10 @@ let
       parsed = parseCidr { name = network.name or "<network>"; value = network.cidr; };
       expectedFamily = familyOf network.addressType;
       addressValue = address.address or null;
-      width = if expectedFamily == "ipv6" then 128 else 32;
-      parsedAddress = builtins.tryEval (
-        let
-          r = cidr.parse "${toString addressValue}/${toString width}";
-        in
-        builtins.deepSeq r.bits r
-      );
+      parsedAddress = cidr.tryParseAddress {
+        family = expectedFamily;
+        value = addressValue;
+      };
     in
     if !parsedAddress.success || parsedAddress.value.family != expectedFamily then
       throw "clusterConfig: address '${toString addressValue}' in subnet network '${network.name or "<network>"}' is not a valid ${expectedFamily} address"

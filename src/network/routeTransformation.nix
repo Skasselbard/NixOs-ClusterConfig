@@ -13,9 +13,10 @@ let
 
   routes = import ./routes.nix { inherit lib; };
   realization = import ./routeRealization.nix { inherit lib; };
-  placements = import ./providerPlacements.nix { inherit lib; };
+  networkLib = import ./lib.nix { inherit lib; };
 
-  sortedNames = names: lib.sort builtins.lessThan names;
+  inherit (networkLib.get) sortedNames;
+  duplicateValues = networkLib.get.duplicates;
 
   lookupCluster =
     clusterConfig: clusterName:
@@ -23,20 +24,6 @@ let
       { }
     else
       (clusterConfig.clusters or { }).${clusterName} or { };
-
-  flattenAddresses =
-    addresses:
-    lib.concatMap (
-      typeName:
-      lib.mapAttrsToList (
-        name: entry:
-        entry // {
-          inherit name;
-          inherit typeName;
-          addressType = typeName;
-        }
-      ) (addresses.${typeName} or { })
-    ) (sortedNames (builtins.attrNames addresses));
 
   nodeAddressView =
     clusterConfig: clusterName: nodeName:
@@ -57,28 +44,11 @@ let
     in
     (cluster.network or { }).addresses or { };
 
-  addressesInNetwork =
-    addresses: networkName:
-    let
-      flat = if builtins.isList addresses then addresses else flattenAddresses addresses;
-    in
-    builtins.listToAttrs (
-      map (
-        address:
-        {
-          inherit (address) name;
-          value = address;
-        }
-      ) (builtins.filter (address: (address.network or null) == networkName) flat)
-    );
-
   checkDuplicates =
     { resolved, scopeLabel }:
     let
       keys = map (route: "${route.destination}|${toString route.metric}") resolved;
-      duplicates = lib.unique (
-        builtins.filter (key: builtins.length (builtins.filter (other: other == key) keys) > 1) keys
-      );
+      duplicates = duplicateValues keys;
     in
     if duplicates == [ ] then
       true
@@ -105,8 +75,8 @@ let
       nodeName,
       nodeNetwork,
       networkDefinitions,
-      ownAddresses,
-      clusterAddresses,
+      ownAddressEntries,
+      clusterAddressEntries,
       scopeLabel,
     }:
     let
@@ -116,9 +86,11 @@ let
         membershipName:
         let
           membership = memberships.${membershipName};
-          networkEntry =
-            networkDefinitions.${membershipName}
-            or (throw "clusterConfig: node '${nodeName}' in cluster '${clusterName}' belongs to unknown network '${membershipName}'");
+          networkEntry = networkLib.get.membershipNetwork {
+            definitions = networkDefinitions;
+            inherit clusterName nodeName;
+            networkName = membershipName;
+          };
           overrides = membership.routes or { };
         in
         if networkEntry.typeName != "subnet" then
@@ -130,8 +102,18 @@ let
             unknownOverrides = builtins.filter (
               name: !(declaredRoutes ? ${name})
             ) (builtins.attrNames overrides);
-            nodeNetworkAddresses = addressesInNetwork ownAddresses membershipName;
-            clusterNetworkAddresses = addressesInNetwork clusterAddresses membershipName;
+            nodeNetworkAddresses = networkLib.get.flatAddressMap (
+              networkLib.get.entriesInNetwork {
+                entries = ownAddressEntries;
+                networkName = membershipName;
+              }
+            );
+            clusterNetworkAddresses = networkLib.get.flatAddressMap (
+              networkLib.get.entriesInNetwork {
+                entries = clusterAddressEntries;
+                networkName = membershipName;
+              }
+            );
           in
           if unknownOverrides != [ ] then
             throw "clusterConfig: node '${nodeName}' membership '${membershipName}' overrides unknown route(s): ${
@@ -174,14 +156,17 @@ in
       clusterName: nodeName: nodeConfig:
       let
         clusterConfig = eval.clusterConfig config { inherit clusterName nodeName; };
-        clusterDefinition = config.domain.clusters.${clusterName};
-        clusterNetwork = clusterDefinition.network or { };
         nodeNetwork = nodeConfig.network or { };
 
-        networkDefinitions = placements.networkDefinitions { inherit config clusterName; };
+        networkDefinitions = networkLib.get.networkDefinitions { inherit config clusterName; };
 
-        ownAddresses = flattenAddresses (nodeAddressView clusterConfig clusterName nodeName);
-        clusterAddresses = flattenAddresses (clusterAddressView clusterConfig clusterName);
+        ownAddressEntries = networkLib.get.addressEntries (
+          nodeAddressView clusterConfig clusterName nodeName
+        );
+        clusterAddressEntries = networkLib.get.addressEntries (
+          clusterAddressView clusterConfig clusterName
+        );
+        ownAddresses = map networkLib.get.flatAddressEntry ownAddressEntries;
 
         scopeLabel = "node '${clusterName}.${nodeName}'";
 
@@ -191,8 +176,8 @@ in
             nodeName
             nodeNetwork
             networkDefinitions
-            ownAddresses
-            clusterAddresses
+            ownAddressEntries
+            clusterAddressEntries
             scopeLabel
             ;
         };

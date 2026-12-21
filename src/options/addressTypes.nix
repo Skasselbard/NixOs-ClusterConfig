@@ -54,6 +54,14 @@ let
 
   # Common resolved fields. The type-specific payload is appended by the
   # address-type registry when the resolved view is generated.
+  metadataFieldNames = [
+    "provider"
+    "input"
+    "network"
+    "tags"
+    "intents"
+  ];
+
   resolvedMetadataOptions = {
     provider = mkOption {
       description = "The provider that produced the address.";
@@ -92,6 +100,7 @@ in
   inherit
     declarationLeafOptions
     intentsOptions
+    metadataFieldNames
     resolvedMetadataOptions
     visibilityValues
     ;
