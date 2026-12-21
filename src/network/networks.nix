@@ -101,6 +101,7 @@ let
             inherit name typeName members;
             value = resolvedPayload // {
               type = typeName;
+              tags = declaration.tags or [ ];
               inherit members;
               addresses = {
                 cluster = clusterGroup;

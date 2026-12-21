@@ -10,7 +10,7 @@ in
 {
   config.extensions.addressProviders.bridge = {
     addressTypes = [ "ipv4" "ipv6" ];
-    requiresPrefix = true;
+    validateDeclaration = ip.requireStandalonePrefix "bridge";
 
     node = {
       inputOptions = {

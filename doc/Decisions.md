@@ -1904,3 +1904,31 @@ invocation receives the merged input and all context-aware address entries.
 - Providers wanting differing definitions to error can enforce that through option types/hooks.
 - Arbitrary provider input configs are not silently merged by a framework guess; the provider
   owns its option contract.
+
+
+## D81: Network metadata is framework-owned
+
+**Decision:** Every network declaration has a framework-managed `tags` set, and every resolved
+network view has framework fields `type`, `tags`, `members`, and `addresses`. Network types own
+only their type-specific declaration/resolved payload and may not redeclare framework fields.
+
+**Consequences:**
+
+- Network tags and destination tag selectors work uniformly for every network type.
+- The built-in `subnet` type no longer declares `tags` in its payload.
+- Validation rejects network-type declarations or resolved options that collide with framework
+  network fields.
+
+## D82: Provider declaration validation is a generic hook
+
+**Decision:** Address providers may declare `validateDeclaration` receiving provider/scope,
+placement, address type/network context, input, and the placement-enriched declaration. The hook
+runs before input merging, provider modules, and resolvers. IP-specific standalone prefix
+requirements are implemented by individual providers through this hook, not by an IP-specific
+field in the generic provider schema.
+
+**Consequences:**
+
+- The framework provider schema stays address-type agnostic.
+- Provider-specific placement rules can validate before provider modules are injected.
+- `requiresPrefix` is removed; configured-interface providers use `validateDeclaration`.

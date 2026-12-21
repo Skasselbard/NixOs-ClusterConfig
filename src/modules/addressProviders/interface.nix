@@ -8,7 +8,7 @@ in
 {
   config.extensions.addressProviders.interface = {
     addressTypes = [ "ipv4" "ipv6" ];
-    requiresPrefix = true;
+    validateDeclaration = ip.requireStandalonePrefix "interface";
 
     node = {
       inputOptions = { };

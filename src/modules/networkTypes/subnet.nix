@@ -169,11 +169,6 @@ in
         description = "The subnet CIDR prefix.";
         type = str;
       };
-      tags = mkOption {
-        description = "Tags used by route destination selectors.";
-        type = listOf str;
-        default = [ ];
-      };
       gateways = mkOption {
         description = "Named gateways on this subnet.";
         type = attrsOf routeOptions.gatewayType;
@@ -189,7 +184,6 @@ in
     resolvedOptions = {
       addressType = mkOption { type = enum [ "ipv4" "ipv6" ]; };
       cidr = mkOption { type = str; };
-      tags = mkOption { type = listOf str; default = [ ]; };
       gateways = mkOption { type = attrsOf routeOptions.gatewayType; default = { }; };
       routes = mkOption { type = attrsOf routeOptions.subnetRouteType; default = { }; };
     };

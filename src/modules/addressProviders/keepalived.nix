@@ -383,7 +383,7 @@ in
 {
   config.extensions.addressProviders.keepalived = {
     addressTypes = [ "ipv4" "ipv6" ];
-    requiresPrefix = true;
+    validateDeclaration = ip.requireStandalonePrefix "keepalived";
 
     node = {
       inputOptions = inputOptions;

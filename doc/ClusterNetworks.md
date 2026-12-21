@@ -29,7 +29,8 @@ Network types are registered under `extensions.networkTypes`, alongside `address
 
 - the named address types it can contain (`addressTypes`, a list of registered
   `extensions.addressTypes` names);
-- its declaration and resolved schema;
+- its declaration and resolved schema (type-specific payload only; framework-owned network tags,
+  type, members, and address grouping are not redeclared by network types);
 - validation of the network payload (for `subnet`: CIDR parsing and family);
 - validation of a member address (for `subnet`: containment and concrete address type);
 - optional network capabilities such as gateways and routes. Only network types that declare
@@ -96,7 +97,9 @@ clusters.example.network.networks.subnet.storage = {
 
 - Network names are unique within a cluster across network types. Route destinations, addresses,
   and node memberships refer to a network by its name.
-- `tags` are optional network metadata used by destination selectors.
+- `tags` are framework-managed network metadata shared by every network type and used by
+  destination selectors. The framework merges them
+  into the declaration and resolved view.
 - A subnet has exactly one CIDR; tags group multiple subnet instances.
 - A subnet network can be local (listed in node memberships, with gateways/routes) or
   destination-only (only referenced by a route destination).

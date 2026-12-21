@@ -35,6 +35,15 @@ let
     "routes"
   ];
 
+  reservedNetworkDeclarationNames = [ "tags" ];
+
+  reservedNetworkResolvedNames = [
+    "type"
+    "tags"
+    "members"
+    "addresses"
+  ];
+
   reservedAddressOptionNames = [
     "addressType"
     "addresses"
@@ -160,6 +169,12 @@ let
         unknownAddressTypes = builtins.filter (
           typeName: !(builtins.hasAttr typeName addressTypes)
         ) (networkType.addressTypes or [ ]);
+        declarationFieldConflicts = builtins.filter (
+          name: builtins.elem name reservedNetworkDeclarationNames
+        ) (builtins.attrNames (networkType.declarationOptions or { }));
+        resolvedFieldConflicts = builtins.filter (
+          name: builtins.elem name reservedNetworkResolvedNames
+        ) (builtins.attrNames (networkType.resolvedOptions or { }));
       in
       [
         (
@@ -169,6 +184,18 @@ let
             throw "clusterConfig: network type '${networkTypeName}' uses unregistered address type(s): ${
               lib.concatStringsSep ", " unknownAddressTypes
             }. Registered address types: ${lib.concatStringsSep ", " addressTypeNames}"
+          else
+            true
+        )
+        (
+          if declarationFieldConflicts != [ ] then
+            throw "clusterConfig: network type '${networkTypeName}' must not declare framework network field(s): ${
+              lib.concatStringsSep ", " declarationFieldConflicts
+            }"
+          else if resolvedFieldConflicts != [ ] then
+            throw "clusterConfig: network type '${networkTypeName}' must not redeclare framework resolved network field(s): ${
+              lib.concatStringsSep ", " resolvedFieldConflicts
+            }"
           else
             true
         )

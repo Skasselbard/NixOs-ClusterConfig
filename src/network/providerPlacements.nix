@@ -53,7 +53,7 @@ let
     or (throw "clusterConfig: unregistered address type '${addressTypeName}'");
 
   enrichPlacementAddresses =
-    { config, providerName, provider, context, addresses }:
+    { config, providerName, provider, context, addresses, input ? null }:
     let
       typeDefinition = definitionByAddressType config context.addressType;
       networkTypeDefinition =
@@ -110,26 +110,43 @@ let
           throw "clusterConfig: network type '${context.networkType}' does not allow address type '${context.addressType}'"
         else if context.placement == "network" && setLinked != [ ] then
           throw "clusterConfig: address '${name}' in ${placementLabel} must not set network-linked field(s) ${lib.concatStringsSep ", " setLinked}; they are derived from the network"
-        else if context.placement == "standalone" && (provider.requiresPrefix or false) && (raw.prefixLength or null) == null then
-          throw "clusterConfig: standalone address '${name}' from provider '${providerName}' (${context.addressType}) requires an explicit prefixLength"
         else if unknownDerived != [ ] then
           throw "clusterConfig: network type '${context.networkType}' derived unknown address field(s) ${lib.concatStringsSep ", " unknownDerived} for '${name}'"
         else if missingDerived != [ ] then
           throw "clusterConfig: network type '${context.networkType}' did not derive required address field(s) ${lib.concatStringsSep ", " missingDerived} for '${name}'"
         else
-          {
-            declaration = raw;
-            value =
+          let
+            enrichedDeclaration =
               raw
               // derived
               // {
                 addressType = context.addressType;
                 network = context.network or null;
               };
-            context = context // {
-              inherit providerName;
+            hookResult =
+              if provider.validateDeclaration == null then
+                true
+              else
+                provider.validateDeclaration {
+                  inherit providerName input;
+                  scope = context.scope or null;
+                  placement = context.placement;
+                  addressType = context.addressType;
+                  network = context.network or null;
+                  networkDefinition = context.networkDefinition or null;
+                  declaration = enrichedDeclaration;
+                };
+          in
+          if hookResult == false then
+            throw "clusterConfig: address '${name}' from provider '${providerName}' was rejected by its validateDeclaration hook"
+          else
+            {
+              declaration = raw;
+              value = enrichedDeclaration;
+              context = context // {
+                inherit providerName;
+              };
             };
-          };
     in
     lib.mapAttrs enrichOne addresses;
 
@@ -181,6 +198,7 @@ let
         networkEntry:
         let
           context = {
+            scope = "cluster";
             placement = "network";
             addressType = networkEntry.addressType;
             network = networkEntry.name;
@@ -201,6 +219,7 @@ let
           hasPlacement = builtins.elem "standalone" (typeDefinition.placements or [ ]);
           root = network.${typeName} or { };
           context = {
+            inherit scope;
             placement = "standalone";
             addressType = typeName;
             network = null;
@@ -228,6 +247,7 @@ let
                 networks.${membershipName}
                 or (throw "clusterConfig: node '${nodeName}' in cluster '${clusterName}' belongs to unknown network '${membershipName}'");
               context = {
+                scope = "node";
                 placement = "network";
                 addressType = networkEntry.addressType;
                 network = membershipName;
@@ -423,6 +443,7 @@ let
               inherit config providerName provider;
               context = placement.context;
               addresses = placement.addresses;
+              input = placement.input;
             }
           ) groupPlacements;
           mergedAddresses = lib.foldl' (

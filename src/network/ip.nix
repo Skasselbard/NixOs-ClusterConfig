@@ -43,6 +43,14 @@ let
       prefixLength = address.prefixLength or null;
     };
 
+  requireStandalonePrefix =
+    providerName:
+    { placement, declaration, ... }:
+    if placement == "standalone" && (declaration.prefixLength or null) == null then
+      throw "clusterConfig: standalone address from provider '${providerName}' requires an explicit prefixLength"
+    else
+      true;
+
 in
 {
   inherit
@@ -51,5 +59,6 @@ in
     networkdAddresses
     payload
     prefixLengthOf
+    requireStandalonePrefix
     ;
 }

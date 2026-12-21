@@ -16,6 +16,7 @@ let
   submodule = lib.types.submodule;
 
   addressMeta = import ./addressTypes.nix { inherit lib; };
+  networkMetadata = import ./networkMetadata.nix { inherit lib; };
 
   addressTypes = config.extensions.addressTypes;
   addressProviders = config.extensions.addressProviders;
@@ -205,9 +206,20 @@ let
               scope = "cluster";
               typeNames = allowedTypes;
             };
+            typeDeclarationNames = builtins.attrNames typeDefinition.declarationOptions;
+            reservedConflicts = builtins.filter (
+              name: builtins.elem name networkMetadata.declarationFieldNames
+            ) typeDeclarationNames;
+            baseOptions =
+              if reservedConflicts != [ ] then
+                throw "clusterConfig: network type '${typeName}' must not declare framework network field(s): ${
+                  lib.concatStringsSep ", " reservedConflicts
+                }"
+              else
+                networkMetadata.declarationOptions // typeDefinition.declarationOptions;
             instanceOptions = mergeBlockOptions {
               blockName = "network type '${typeName}' declaration";
-              baseOptions = typeDefinition.declarationOptions;
+              baseOptions = baseOptions;
               providers = providerOptions;
             };
           in

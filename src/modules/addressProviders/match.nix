@@ -15,7 +15,7 @@ in
 {
   config.extensions.addressProviders.match = {
     addressTypes = [ "ipv4" "ipv6" ];
-    requiresPrefix = true;
+    validateDeclaration = ip.requireStandalonePrefix "match";
 
     node = {
       inputOptions = {

@@ -250,6 +250,20 @@ memberships, networks, or standalone roots are merged by evaluating the provider
 tree with normal Nix module merge semantics: attrsets recurse, lists follow their option type
 merge, and scalar conflicts error. A provider may supply an optional merge-validation or custom
 merge hook for stricter/derived behavior (for example a unique-list merge for bridge members).
+
+A provider may also declare a generic `validateDeclaration` hook called once per placement-enriched
+address declaration before provider input merging, modules, or resolvers run:
+
+```nix
+validateDeclaration = {
+  providerName, scope, placement, addressType, network, networkDefinition,
+  input, declaration,
+}: true; # or throw
+```
+
+This is where provider-specific placement rules live. For example, an IP provider that configures
+an interface requires an explicit standalone `prefixLength` through this hook; the framework does
+not hard-code IP-specific requirements in the generic provider schema.
 Address leaves stay distinct with their network context and globally unique names. Providers do
 not gain route fields; routes are a network-type property.
 
@@ -265,6 +279,11 @@ Register a network type. Built-in `subnet` is a normal registration. A network t
 - `deriveAddress = { network, address }: { ... };` for fields listed in the address type's
   `networkLinkedFields` (for `subnet`: `prefixLength` from the CIDR);
 - optional network capabilities such as gateways/routes; other network types may omit routes.
+
+The framework owns common network metadata: every network declaration has a framework `tags`
+field (merged as a tag set), and every resolved network view has framework fields `type`, `tags`,
+`members`, and `addresses`. Network types must not redeclare those fields; validation reports the
+exact conflict.
 
 ```nix
 {

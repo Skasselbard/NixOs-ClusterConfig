@@ -678,6 +678,87 @@ let
     };
   };
 
+  customNetworkTypeTagsCluster = buildCluster {
+    modules = [
+      modules.addressProviders.default
+      ({ lib, ... }: {
+        extensions.networkTypes.dummy = {
+          addressTypes = [ "ipv4" ];
+          declarationOptions.id = lib.mkOption { type = lib.types.str; };
+          resolvedOptions.id = lib.mkOption { type = lib.types.str; };
+        };
+      })
+    ];
+    domain = baseDomain // {
+      clusters.lab = {
+        network.networks.dummy.x = {
+          id = "x";
+          tags = [ "custom" ];
+        };
+        machines.node = node;
+      };
+    };
+  };
+
+  badNetworkTypeTagsCluster = buildCluster {
+    modules = [
+      modules.addressProviders.default
+      ({ lib, ... }: {
+        extensions.networkTypes.bad = {
+          addressTypes = [ "ipv4" ];
+          declarationOptions.tags = lib.mkOption {
+            type = lib.types.listOf lib.types.str;
+            default = [ ];
+          };
+        };
+      })
+    ];
+    domain = baseDomain // {
+      clusters.lab.machines.node = node;
+    };
+  };
+
+  providerValidateHookCluster = buildCluster {
+    modules = [
+      modules.addressProviders.default
+      ({ lib, ... }: {
+        extensions.addressProviders.hooked = {
+          addressTypes = [ "ipv4" ];
+          validateDeclaration =
+            { placement, declaration, ... }:
+            if placement == "standalone" && !(declaration.marker or false) then
+              throw "hooked provider requires marker = true for standalone addresses"
+            else
+              true;
+          node = {
+            inputOptions = null;
+            addressOptions.marker = lib.mkOption {
+              type = lib.types.bool;
+              default = false;
+            };
+            resolve =
+              { providerConfig, ... }:
+              {
+                addresses = lib.mapAttrs
+                  (_: address: {
+                    inherit (address) address;
+                    prefixLength = address.prefixLength or null;
+                  })
+                  providerConfig.addresses;
+              };
+          };
+        };
+      })
+    ];
+    domain = baseDomain // {
+      clusters.lab.machines.node = node // {
+        network.ipv4.hooked.addresses.bad = {
+          address = "203.0.113.1";
+        };
+      };
+    };
+  };
+
   dualStackEndpointCluster = buildCluster {
     modules = [
       modules.addressProviders.default
@@ -2770,6 +2851,13 @@ in
       && api4.servingNodes.node.bind.ipv6 == null
       && api4.ipFamily == "ipv4";
     dualStackAmbiguousRejected = failed dualStackAmbiguousCluster.nixosConfigurations.lab-node.config.clusterConfig.clusters.lab.network.endpoints;
+    networkTypeFrameworkTags =
+      let
+        net = customNetworkTypeTagsCluster.nixosConfigurations.lab-node.config.clusterConfig.clusters.lab.network.networks.x;
+      in
+      net.type == "dummy" && net.id == "x" && net.tags == [ "custom" ];
+    networkTypeTagsReserved = failed badNetworkTypeTagsCluster.nixosConfigurations;
+    providerValidateDeclarationHook = failedAddress providerValidateHookCluster;
     phase3Basics =
       phase3Endpoint.service == "demo"
       && phase3Endpoint.type == "ip"

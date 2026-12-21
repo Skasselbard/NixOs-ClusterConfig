@@ -288,6 +288,10 @@ registration schema and merge-hook details. In summary, providers register under
   prefix, concrete address) to generate NixOS/networkd config.
 - Shared input options across network/standalone placements merge using provider-declared Nix
   option types; an optional merge hook can validate or customize merged inputs.
+- Optional `validateDeclaration = { providerName, scope, placement, addressType, network,
+  networkDefinition, input, declaration }: ...` validates a placement-enriched address
+  declaration before modules/resolvers run. Configured-interface providers use this generic hook
+  to require a manual standalone prefix; the generic provider schema has no IP-specific fields.
 - Providers do not own routes; route/gateway ownership belongs to network types such as `subnet`.
   The framework owns the reusable route-realization engine.
 

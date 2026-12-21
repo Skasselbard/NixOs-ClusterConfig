@@ -125,6 +125,8 @@ A subnet route destination is:
   `::/0` for IPv6 default), or
 - `{ network = "storage"; }` / `{ network = { tags = [ ... ]; }; }` selecting subnet networks of
   the same address type. Each selected subnet contributes its CIDR as a route destination.
+  Destination tags are the framework-managed network `tags`, so they are consistent across
+  network types.
 
 A bare cluster name is not a destination. A destination CIDR outside the cluster can be written
 literally; a named subnet must exist. Routes on an IPv4 subnet use IPv4 destinations and

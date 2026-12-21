@@ -61,13 +61,15 @@ let
         default = null;
       };
 
-      requiresPrefix = mkOption {
+      validateDeclaration = mkOption {
         description = ''
-          Whether a standalone declaration for this provider must supply an
-          explicit prefixLength (because it configures an interface).
+          Optional provider hook validating one placement-enriched address
+          declaration before provider modules or resolvers run. It receives
+          { providerName, scope, placement, addressType, network,
+            networkDefinition, input, declaration } and returns true or throws.
         '';
-        type = lib.types.bool;
-        default = false;
+        type = raw;
+        default = null;
       };
 
       mergeInput = mkOption {
