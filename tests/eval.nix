@@ -439,65 +439,63 @@ let
     modules = [ modules.addressProviders.default ];
     domain = baseDomain // {
       clusters.lab = {
-        network.known.addresses.clusterVip = {
-          ipv4 = {
+        network.networks.subnet.lan = {
+          addressType = "ipv4";
+          cidr = "10.0.0.0/24";
+
+          known.addresses.clusterVip = {
             address = "10.0.0.100";
-            prefixLength = 24;
+            tags = [ "vip" ];
           };
-          tags = [ "vip" ];
         };
 
         machines.node = addressNode // {
           network = {
-            interface.eth1.addresses.kubeapi = {
-              ipv4 = {
+            networks.lan = {
+              interface.eth3.addresses.main = {
+                address = "10.0.0.200";
+                tags = [ "web" ];
+              };
+
+              interface.eth1.addresses.kubeapi = {
                 address = "10.0.0.5";
-                prefixLength = 24;
+                tags = [ "kube-api" ];
               };
-              tags = [ "kube-api" ];
-            };
 
-            bridge.br0 = {
-              members = [ "eth0" ];
-              addresses.podman = {
-                ipv4 = {
+              bridge.br0 = {
+                members = [ "eth0" ];
+                addresses.podman = {
                   address = "10.0.0.20";
-                  prefixLength = 24;
+                  tags = [ "podman" ];
                 };
-                tags = [ "podman" ];
               };
-            };
 
-            match.uplink = {
-              match.mac = "52:54:00:12:34:56";
-              addresses.primary = {
-                ipv4 = {
+              match.uplink = {
+                match.mac = "52:54:00:12:34:56";
+                addresses.primary = {
                   address = "10.0.0.6";
-                  prefixLength = 24;
                 };
               };
-            };
 
-            inference.eth0.addresses.inferred = {
-              cidr = "10.0.0.0/24";
-            };
+              inference.eth0.addresses.inferred = { };
 
-            known.addresses.external = {
-              ipv4 = {
+              known.addresses.reserved = {
                 address = "10.0.0.50";
-                prefixLength = 24;
               };
+            };
+
+            # standalone address with no network membership
+            ipv4.known.addresses.management = {
+              address = "203.0.113.10";
+              tags = [ "management" ];
             };
           };
         };
 
         vms.vm = addressNode // {
           host = "node.lab.example.com";
-          network.interface.eth2.addresses.vmApi = {
-            ipv4 = {
-              address = "10.0.0.30";
-              prefixLength = 24;
-            };
+          network.networks.lan.interface.eth2.addresses.vmApi = {
+            address = "10.0.0.30";
           };
         };
       };
@@ -525,6 +523,272 @@ let
   failedNodeKeepalived =
     cluster: nodeName:
     failed cluster.nixosConfigurations."lab-${nodeName}".config.services.keepalived.vrrpInstances.api.priority;
+
+  # Phase 8: deployment target selectors, bridge input merging, and standalone/
+  # network-link validation.
+  selectorTargetCluster = buildCluster {
+    modules = [ modules.addressProviders.default ];
+    domain = baseDomain // {
+      clusters.lab = {
+        network.networks.subnet.lan = {
+          addressType = "ipv4";
+          cidr = "10.20.0.0/24";
+          known.addresses.vip = { address = "10.20.0.100"; };
+        };
+        machines.node = node // {
+          network.networks.lan.interface.eth0.addresses.primary = {
+            address = "10.20.0.10";
+            tags = [ "deploy" ];
+          };
+          deployment.targetHost = { address = "primary"; };
+        };
+        machines.tagged = node // {
+          network.networks.lan.interface.eth0.addresses.primary = {
+            address = "10.20.0.11";
+            tags = [ "deploy" ];
+          };
+          deployment.targetHost = { tags = [ "deploy" ]; };
+        };
+        machines.disabled = node // {
+          network.networks.lan.interface.eth0.addresses.primary = {
+            address = "10.20.0.12";
+          };
+          deployment.targetHost = null;
+        };
+      };
+    };
+  };
+
+  selectorTargetSentinel = buildCluster {
+    modules = [ modules.addressProviders.default ];
+    domain = baseDomain // {
+      clusters.lab.machines.node = node // {
+        network.networks.lan.interface.eth0.addresses.primary = {
+          address = "10.20.0.10";
+        };
+        deployment.targetHost = "{hostname}";
+      };
+      clusters.lab.network.networks.subnet.lan = {
+        addressType = "ipv4";
+        cidr = "10.20.0.0/24";
+      };
+    };
+  };
+
+  selectorTargetClusterAddress = buildCluster {
+    modules = [ modules.addressProviders.default ];
+    domain = baseDomain // {
+      clusters.lab = {
+        network.networks.subnet.lan = {
+          addressType = "ipv4";
+          cidr = "10.20.0.0/24";
+          known.addresses.vip = { address = "10.20.0.100"; };
+        };
+        machines.node = node // {
+          network.networks.lan.interface.eth0.addresses.primary = {
+            address = "10.20.0.10";
+          };
+          deployment.targetHost = { address = "vip"; };
+        };
+      };
+    };
+  };
+
+  selectorTargetAmbiguous = buildCluster {
+    modules = [ modules.addressProviders.default ];
+    domain = baseDomain // {
+      clusters.lab = {
+        network.networks.subnet.lan = {
+          addressType = "ipv4";
+          cidr = "10.20.0.0/24";
+        };
+        machines.node = node // {
+          network.networks.lan = {
+            interface.eth0.addresses.primary = {
+              address = "10.20.0.10";
+              tags = [ "shared" ];
+            };
+            interface.eth1.addresses.secondary = {
+              address = "10.20.0.11";
+              tags = [ "shared" ];
+            };
+          };
+          deployment.targetHost = { tags = [ "shared" ]; };
+        };
+      };
+    };
+  };
+
+  bridgeMergeCluster = buildCluster {
+    modules = [ modules.addressProviders.default ];
+    domain = baseDomain // {
+      clusters.lab = {
+        network.networks.subnet = {
+          lan4 = {
+            addressType = "ipv4";
+            cidr = "10.30.4.0/24";
+          };
+          lan6 = {
+            addressType = "ipv6";
+            cidr = "fd00:30::/64";
+          };
+        };
+        machines.node = node // {
+          network.networks = {
+            lan4.bridge.br0 = {
+              members = [ "eth0" ];
+              addresses.a4 = { address = "10.30.4.10"; };
+            };
+            lan6.bridge.br0 = {
+              members = [ "eth0" ];
+              addresses.a6 = { address = "fd00:30::10"; };
+            };
+          };
+        };
+      };
+    };
+  };
+
+  standalonePrefixFailureCluster = buildCluster {
+    modules = [ modules.addressProviders.default ];
+    domain = baseDomain // {
+      clusters.lab.machines.node = node // {
+        network.ipv4.interface.lo.addresses.loopback = {
+          address = "127.0.0.1";
+        };
+      };
+    };
+  };
+
+  networkLinkedFailureCluster = buildCluster {
+    modules = [ modules.addressProviders.default ];
+    domain = baseDomain // {
+      clusters.lab = {
+        network.networks.subnet.lan = {
+          addressType = "ipv4";
+          cidr = "10.40.0.0/24";
+        };
+        machines.node = node // {
+          network.networks.lan.interface.eth0.addresses.primary = {
+            address = "10.40.0.10";
+            prefixLength = 24;
+          };
+        };
+      };
+    };
+  };
+
+  dualStackEndpointCluster = buildCluster {
+    modules = [
+      modules.addressProviders.default
+      modules.endpointTypes.default
+      modules.nameTypes.default
+      ({ ... }: {
+        extensions.clusterServices.demo = {
+          defaultModule = { };
+          endpoints = {
+            exposes.ip.api = {
+              required = true;
+              port = 443;
+            };
+            exposes.ip.api4 = {
+              required = true;
+              port = 444;
+            };
+          };
+        };
+      })
+    ];
+    domain = baseDomain // {
+      clusters.lab = {
+        network.networks.subnet = {
+          lan4 = {
+            addressType = "ipv4";
+            cidr = "10.50.0.0/24";
+          };
+          lan6 = {
+            addressType = "ipv6";
+            cidr = "fd00:50::/64";
+          };
+        };
+        machines.node = node // {
+          network.networks = {
+            lan4.interface.eth0.addresses.primary = {
+              address = "10.50.0.10";
+              tags = [ "web" ];
+            };
+            lan6.interface.eth0.addresses.primary6 = {
+              address = "fd00:50::10";
+              tags = [ "web" ];
+            };
+          };
+        };
+        services.demo = {
+          selectors = [ (filters.machineName "node") ];
+          endpoints.exposes.ip.api = {
+            address = { node = { tags = [ "web" ]; }; };
+          };
+          endpoints.exposes.ip.api4 = {
+            address = { node = { tags = [ "web" ]; }; };
+            ipFamily = "ipv4";
+          };
+        };
+      };
+    };
+  };
+
+  dualStackAmbiguousCluster = buildCluster {
+    modules = [
+      modules.addressProviders.default
+      modules.endpointTypes.default
+      modules.nameTypes.default
+      ({ ... }: {
+        extensions.clusterServices.demo = {
+          defaultModule = { };
+          endpoints.exposes.ip.api = {
+            required = true;
+            port = 443;
+          };
+        };
+      })
+    ];
+    domain = baseDomain // {
+      clusters.lab = {
+        network.networks.subnet = {
+          lan4 = {
+            addressType = "ipv4";
+            cidr = "10.50.0.0/24";
+          };
+          lan6 = {
+            addressType = "ipv6";
+            cidr = "fd00:50::/64";
+          };
+        };
+        machines.node = node // {
+          network.networks = {
+            lan4.interface.eth0.addresses.primary = {
+              address = "10.50.0.10";
+              tags = [ "web" ];
+            };
+            lan4.interface.eth1.addresses.secondary = {
+              address = "10.50.0.11";
+              tags = [ "web" ];
+            };
+            lan6.interface.eth0.addresses.primary6 = {
+              address = "fd00:50::10";
+              tags = [ "web" ];
+            };
+          };
+        };
+        services.demo = {
+          selectors = [ (filters.machineName "node") ];
+          endpoints.exposes.ip.api = {
+            address = { node = { tags = [ "web" ]; }; };
+          };
+        };
+      };
+    };
+  };
 
   # Phase 2: aliases, nodeAddress, and keepalived in one cluster. The fixture
   # deliberately covers a machine target, a VM target, and a non-participating
@@ -571,11 +835,9 @@ let
     domain = baseDomain // {
       clusters.lab = {
         machines.node = node // {
-          network.interface.eth0.addresses.primary = {
-            ipv4 = {
-              address = "10.0.0.10";
-              prefixLength = 24;
-            };
+          network.ipv4.interface.eth0.addresses.primary = {
+            address = "10.0.0.10";
+            prefixLength = 24;
             tags = [ "api" ];
           };
         };
@@ -600,11 +862,9 @@ let
 
 
   phase2Node = node // {
-    network.interface.eth0.addresses.primary = {
-      ipv4 = {
-        address = "10.0.1.5";
-        prefixLength = 24;
-      };
+    network.ipv4.interface.eth0.addresses.primary = {
+      address = "10.0.1.5";
+      prefixLength = 24;
       tags = [ "primary-target" ];
     };
   };
@@ -613,12 +873,10 @@ let
     modules = [ modules.addressProviders.default ];
     domain = baseDomain // {
       clusters.lab = {
-        network = {
+        network.ipv4 = {
           known.addresses.clusterTarget = {
-            ipv4 = {
-              address = "10.0.1.10";
-              prefixLength = 24;
-            };
+            address = "10.0.1.10";
+            prefixLength = 24;
             tags = [ "cluster-target" ];
           };
 
@@ -640,22 +898,18 @@ let
             authPass = "secret";
             advertInterval = 2;
             addresses.vip = {
-              ipv4 = {
-                address = "10.0.1.100";
-                prefixLength = 24;
-              };
+              address = "10.0.1.100";
+              prefixLength = 24;
               tags = [ "vip" ];
             };
           };
         };
 
         machines.cp1 = phase2Node // {
-          network = {
+          network.ipv4 = {
             interface.eth0.addresses.primary = {
-              ipv4 = {
-                address = "10.0.1.5";
-                prefixLength = 24;
-              };
+              address = "10.0.1.5";
+              prefixLength = 24;
               tags = [ "primary-target" ];
             };
 
@@ -672,7 +926,7 @@ let
         };
 
         machines.cp2 = node // {
-          network.keepalived.api = {
+          network.ipv4.keepalived.api = {
             interface = "eth0";
           };
         };
@@ -681,11 +935,9 @@ let
 
         vms.vm = node // {
           host = "cp1.lab.example.com";
-          network.interface.vmEth.addresses.vmApi = {
-            ipv4 = {
-              address = "10.0.1.30";
-              prefixLength = 24;
-            };
+          network.ipv4.interface.vmEth.addresses.vmApi = {
+            address = "10.0.1.30";
+            prefixLength = 24;
           };
         };
       };
@@ -713,19 +965,15 @@ let
     domain = baseDomain // {
       clusters.lab = {
         machines.cp1 = node // {
-          network.interface.eth0.addresses.primary = {
-            ipv4 = {
-              address = "10.0.1.11";
-              prefixLength = 24;
-            };
+          network.ipv4.interface.eth0.addresses.primary = {
+            address = "10.0.1.11";
+            prefixLength = 24;
           };
         };
         machines.cp2 = node // {
-          network.interface.eth0.addresses.primary = {
-            ipv4 = {
-              address = "10.0.1.12";
-              prefixLength = 24;
-            };
+          network.ipv4.interface.eth0.addresses.primary = {
+            address = "10.0.1.12";
+            prefixLength = 24;
           };
         };
         services.demo = {
@@ -760,19 +1008,15 @@ let
     ];
     domain = baseDomain // {
       clusters.lab = {
-        network.known.addresses.vip = {
-          ipv4 = {
-            address = "10.0.2.100";
-            prefixLength = 24;
-          };
+        network.ipv4.known.addresses.vip = {
+          address = "10.0.2.100";
+          prefixLength = 24;
           tags = [ "shared" ];
         };
         machines.node = node // {
-          network.interface.eth0.addresses.primary = {
-            ipv4 = {
-              address = "10.0.2.10";
-              prefixLength = 24;
-            };
+          network.ipv4.interface.eth0.addresses.primary = {
+            address = "10.0.2.10";
+            prefixLength = 24;
           };
         };
         services.demo = {
@@ -866,7 +1110,7 @@ let
   phase2Config = phase2Cluster.nixosConfigurations.lab-cp1.config;
   phase2ClusterConfig = phase2Config.clusterConfig;
   phase2ClusterView = phase2ClusterConfig.clusters.lab;
-  phase2NodeView = phase2ClusterConfig.clusters.this.machines.this.network.addresses.ip;
+  phase2NodeView = phase2ClusterConfig.clusters.this.machines.this.network.addresses;
   phase2KeepalivedConfig = phase2Cluster.nixosConfigurations.lab-cp1.config.services.keepalived;
   phase3DependencyCluster = buildCluster {
     modules = [
@@ -901,11 +1145,9 @@ let
     domain = baseDomain // {
       clusters.lab = {
         machines.node = node // {
-          network.interface.eth0.addresses.primary = {
-            ipv4 = {
-              address = "10.0.3.10";
-              prefixLength = 24;
-            };
+          network.ipv4.interface.eth0.addresses.primary = {
+            address = "10.0.3.10";
+            prefixLength = 24;
           };
         };
         services = {
@@ -1089,19 +1331,15 @@ let
     domain = baseDomain // {
       clusters.lab = {
         machines.cp1 = node // {
-          network.interface.eth0.addresses.primary = {
-            ipv4 = {
-              address = "10.0.4.11";
-              prefixLength = 24;
-            };
+          network.ipv4.interface.eth0.addresses.primary = {
+            address = "10.0.4.11";
+            prefixLength = 24;
           };
         };
         machines.cp2 = node // {
-          network.interface.eth0.addresses.primary = {
-            ipv4 = {
-              address = "10.0.4.12";
-              prefixLength = 24;
-            };
+          network.ipv4.interface.eth0.addresses.primary = {
+            address = "10.0.4.12";
+            prefixLength = 24;
           };
         };
         services.demo = {
@@ -1133,11 +1371,9 @@ let
     domain = baseDomain // {
       clusters.lab = {
         machines.node = node // {
-          network.known.addresses.loop = {
-            ipv4 = {
-              address = "127.0.0.1";
-              prefixLength = 8;
-            };
+          network.ipv4.known.addresses.loop = {
+            address = "127.0.0.1";
+            prefixLength = 8;
             intents.visibility = "loopback";
             tags = [ "loop" ];
           };
@@ -1174,11 +1410,9 @@ let
     domain = baseDomain // {
       clusters.lab = {
         machines.node = node // {
-          network.interface.eth0.addresses.primary = {
-            ipv4 = {
-              address = "10.0.4.20";
-              prefixLength = 24;
-            };
+          network.ipv4.interface.eth0.addresses.primary = {
+            address = "10.0.4.20";
+            prefixLength = 24;
           };
         };
         services.demo = {
@@ -1243,11 +1477,9 @@ let
     domain = baseDomain // {
       clusters.lab = {
         machines.node = node // {
-          network.interface.eth0.addresses.primary = {
-            ipv4 = {
-              address = "10.0.5.10";
-              prefixLength = 24;
-            };
+          network.ipv4.interface.eth0.addresses.primary = {
+            address = "10.0.5.10";
+            prefixLength = 24;
           };
         };
         services.demo = {
@@ -1305,25 +1537,19 @@ let
           nixosModules = node.nixosModules ++ [
             { networking.extraHosts = "192.0.2.10 existing.example.com"; }
           ];
-          network.interface.eth0.addresses = {
+          network.ipv4.interface.eth0.addresses = {
             primary = {
-              ipv4 = {
-                address = "10.0.10.10";
-                prefixLength = 24;
-              };
+              address = "10.0.10.10";
+              prefixLength = 24;
             };
             secondary = {
-              ipv4 = {
-                address = "10.0.10.11";
-                prefixLength = 24;
-              };
+              address = "10.0.10.11";
+              prefixLength = 24;
               intents.visibility = "public";
             };
             local = {
-              ipv4 = {
-                address = "127.0.0.1";
-                prefixLength = 8;
-              };
+              address = "127.0.0.1";
+              prefixLength = 8;
               intents.visibility = "loopback";
             };
           };
@@ -1382,17 +1608,13 @@ let
     domain = baseDomain // {
       clusters.lab = {
         machines.node = node // {
-          network.interface.eth0.addresses.primary = {
-            ipv4 = {
-              address = "10.0.11.10";
-              prefixLength = 24;
-            };
+          network.ipv4.interface.eth0.addresses.primary = {
+            address = "10.0.11.10";
+            prefixLength = 24;
           };
-          network.interface.eth0.addresses.secondary = {
-            ipv4 = {
-              address = "10.0.11.11";
-              prefixLength = 24;
-            };
+          network.ipv4.interface.eth0.addresses.secondary = {
+            address = "10.0.11.11";
+            prefixLength = 24;
           };
           network.name.dns = {
             addresses = [ "primary" ];
@@ -1441,11 +1663,9 @@ let
     domain = baseDomain // {
       clusters.lab = {
         machines.node = node // {
-          network.interface.eth0.addresses.primary = {
-            ipv4 = {
-              address = "10.0.6.10";
-              prefixLength = 24;
-            };
+          network.ipv4.interface.eth0.addresses.primary = {
+            address = "10.0.6.10";
+            prefixLength = 24;
           };
         };
         services.demo = {
@@ -1489,11 +1709,9 @@ let
     domain = baseDomain // {
       clusters.lab = {
         machines.node = node // {
-          network.interface.eth0.addresses.primary = {
-            ipv4 = {
-              address = "10.0.7.10";
-              prefixLength = 24;
-            };
+          network.ipv4.interface.eth0.addresses.primary = {
+            address = "10.0.7.10";
+            prefixLength = 24;
           };
         };
         services.demo = {
@@ -1591,11 +1809,9 @@ let
     domain = baseDomain // {
       clusters.lab = {
         machines.node = node // {
-          network.known.addresses.loop = {
-            ipv4 = {
-              address = "127.0.0.1";
-              prefixLength = 8;
-            };
+          network.ipv4.known.addresses.loop = {
+            address = "127.0.0.1";
+            prefixLength = 8;
             intents.visibility = "loopback";
           };
         };
@@ -1641,7 +1857,7 @@ let
     modules = [ modules.addressProviders.default ];
     domain = baseDomain // {
       clusters.lab.machines.node = node // {
-        network.reference.missing.addresses.alias = { };
+        network.ipv4.reference.missing.addresses.alias = { };
       };
     };
   };
@@ -1650,12 +1866,10 @@ let
     modules = [ modules.addressProviders.default ];
     domain = baseDomain // {
       clusters.lab.machines.node = node // {
-        network = {
+        network.ipv4 = {
           interface.eth0.addresses.primary = {
-            ipv4 = {
-              address = "10.0.1.5";
-              prefixLength = 24;
-            };
+            address = "10.0.1.5";
+            prefixLength = 24;
           };
           reference.primary.addresses.first = { };
           reference.first.addresses.second = { };
@@ -1668,7 +1882,7 @@ let
     modules = [ modules.addressProviders.default ];
     domain = baseDomain // {
       clusters.lab = {
-        network.nodeAddress.cp1.addresses.api = {
+        network.ipv4.nodeAddress.cp1.addresses.api = {
           address = "missing";
         };
         machines.cp1 = phase2Node;
@@ -1680,7 +1894,7 @@ let
     modules = [ modules.addressProviders.default ];
     domain = baseDomain // {
       clusters.lab = {
-        network.nodeAddress.missing.addresses.api = {
+        network.ipv4.nodeAddress.missing.addresses.api = {
           address = "primary";
         };
         machines.node = phase2Node;
@@ -1692,18 +1906,14 @@ let
     modules = [ modules.addressProviders.default ];
     domain = baseDomain // {
       clusters.lab.machines.node = node // {
-        network = {
+        network.ipv4 = {
           interface.eth0.addresses.dup = {
-            ipv4 = {
-              address = "10.0.1.5";
-              prefixLength = 24;
-            };
+            address = "10.0.1.5";
+            prefixLength = 24;
           };
           known.addresses.dup = {
-            ipv4 = {
-              address = "10.0.1.6";
-              prefixLength = 24;
-            };
+            address = "10.0.1.6";
+            prefixLength = 24;
           };
           reference.dup.addresses.alias = { };
         };
@@ -1715,11 +1925,9 @@ let
     modules = [ modules.addressProviders.default ];
     domain = baseDomain // {
       clusters.lab = {
-        network.keepalived.api.addresses.vip = {
-          ipv4 = {
-            address = "10.0.1.100";
-            prefixLength = 24;
-          };
+        network.ipv4.keepalived.api.addresses.vip = {
+          address = "10.0.1.100";
+          prefixLength = 24;
         };
         machines.node = node;
       };
@@ -1730,7 +1938,7 @@ let
     modules = [ modules.addressProviders.default ];
     domain = baseDomain // {
       clusters.lab.machines.node = node // {
-        network.keepalived.api = {
+        network.ipv4.keepalived.api = {
           interface = "eth0";
         };
       };
@@ -1741,20 +1949,18 @@ let
     modules = [ modules.addressProviders.default ];
     domain = baseDomain // {
       clusters.lab = {
-        network.keepalived.api.addresses.vip = {
-          ipv4 = {
-            address = "10.0.1.100";
-            prefixLength = 24;
-          };
+        network.ipv4.keepalived.api.addresses.vip = {
+          address = "10.0.1.100";
+          prefixLength = 24;
         };
         machines.cp1 = node // {
-          network.keepalived.api = {
+          network.ipv4.keepalived.api = {
             interface = "eth0";
             priority = 200;
           };
         };
         machines.cp2 = node // {
-          network.keepalived.api = {
+          network.ipv4.keepalived.api = {
             interface = "eth0";
             priority = 200;
           };
@@ -1767,28 +1973,24 @@ let
     modules = [ modules.addressProviders.default ];
     domain = baseDomain // {
       clusters.lab = {
-        network = {
+        network.ipv4 = {
           keepalived.api = {
             virtualRouterId = 10;
             addresses.vip = {
-              ipv4 = {
-                address = "10.0.1.100";
-                prefixLength = 24;
-              };
+              address = "10.0.1.100";
+              prefixLength = 24;
             };
           };
           keepalived.other = {
             virtualRouterId = 10;
             addresses.other = {
-              ipv4 = {
-                address = "10.0.1.101";
-                prefixLength = 24;
-              };
+              address = "10.0.1.101";
+              prefixLength = 24;
             };
           };
         };
         machines.cp1 = node // {
-          network = {
+          network.ipv4 = {
             keepalived.api = {
               interface = "eth0";
             };
@@ -1807,7 +2009,7 @@ let
       modules.addressProviders.default
       ({ lib, ... }: {
         extensions.addressProviders.externalReference = {
-          type = null;
+          addressTypes = null;
 
           node = {
             inputOptions = { };
@@ -1831,12 +2033,10 @@ let
     ];
     domain = baseDomain // {
       clusters.lab.machines.node = node // {
-        network = {
+        network.ipv4 = {
           interface.eth0.addresses.primary = {
-            ipv4 = {
-              address = "10.0.1.5";
-              prefixLength = 24;
-            };
+            address = "10.0.1.5";
+            prefixLength = 24;
             tags = [ "external-target" ];
           };
           externalReference.primary.addresses.alias = {
@@ -1848,7 +2048,7 @@ let
   };
 
   externalAliasView =
-    externalAliasCluster.nixosConfigurations.lab-node.config.clusterConfig.clusters.this.machines.this.network.addresses.ip;
+    externalAliasCluster.nixosConfigurations.lab-node.config.clusterConfig.clusters.this.machines.this.network.addresses;
 
   # A null-type provider that returns concrete payloads rather than alias
   # wrappers must fail instead of becoming an untyped concrete provider.
@@ -1857,7 +2057,7 @@ let
       modules.addressProviders.default
       ({ ... }: {
         extensions.addressProviders.notAlias = {
-          type = null;
+          addressTypes = null;
 
           node = {
             inputOptions = null;
@@ -1868,10 +2068,8 @@ let
               {
                 addresses = {
                   bad = {
-                    ipv4 = {
-                      address = "10.0.1.5";
-                      prefixLength = 24;
-                    };
+                    address = "10.0.1.5";
+                    prefixLength = 24;
                   };
                 };
               };
@@ -1881,7 +2079,7 @@ let
     ];
     domain = baseDomain // {
       clusters.lab.machines.node = node // {
-        network.notAlias.addresses.bad = { };
+        network.ipv4.notAlias.addresses.bad = { };
       };
     };
   };
@@ -1919,30 +2117,41 @@ let
   cidrCluster = buildCluster {
     modules = [ modules.addressProviders.default ];
     domain = baseDomain // {
-      clusters.lab.machines.node = cidrNode // {
-        network.inference.eth2.addresses = {
-          within20.cidr = "10.0.0.0/20";
-          hostform.cidr = "10.0.5.7/24";
-          v6.cidr = "fd00:5678::/56";
-          zeroIndex = {
-            cidr = "0.0.0.0/0";
-            index = 0;
+      clusters.lab = {
+        network.networks.subnet = {
+          net4 = { addressType = "ipv4"; cidr = "10.0.0.0/20"; };
+          host4 = { addressType = "ipv4"; cidr = "10.0.5.7/32"; };
+          any4 = { addressType = "ipv4"; cidr = "0.0.0.0/0"; };
+          net6 = { addressType = "ipv6"; cidr = "fd00:5678::/56"; };
+          host6 = { addressType = "ipv6"; cidr = "fd00:1234::5/127"; };
+        };
+        machines.node = cidrNode // {
+          network.networks = {
+            net4.inference.eth2.addresses.within20 = { };
+            host4.inference.eth2.addresses.prefix32 = { };
+            any4.inference.eth2.addresses.zeroIndex = { index = 0; };
+            net6.inference.eth2.addresses.v6 = { };
+            host6.inference.eth2.addresses.prefix127 = { };
           };
-          prefix32.cidr = "10.0.5.7/32";
-          prefix127.cidr = "fd00:1234::5/127";
         };
       };
     };
   };
 
   cidrView =
-    cidrCluster.nixosConfigurations.lab-node.config.clusterConfig.clusters.this.machines.this.network.addresses.ip;
+    cidrCluster.nixosConfigurations.lab-node.config.clusterConfig.clusters.this.machines.this.network.addresses;
 
   cidrMultipleCluster = buildCluster {
     modules = [ modules.addressProviders.default ];
     domain = baseDomain // {
-      clusters.lab.machines.node = cidrNode // {
-        network.inference.eth2.addresses.multiple.cidr = "10.0.0.0/8";
+      clusters.lab = {
+        network.networks.subnet.wide = {
+          addressType = "ipv4";
+          cidr = "10.0.0.0/8";
+        };
+        machines.node = cidrNode // {
+          network.networks.wide.inference.eth2.addresses.multiple = { };
+        };
       };
     };
   };
@@ -1950,13 +2159,19 @@ let
   dhcpCluster = buildCluster {
     modules = [ modules.addressProviders.default ];
     domain = baseDomain // {
-      clusters.lab.machines.node = node // {
-        nixosModules = node.nixosModules ++ [
-          {
-            networking.interfaces.eth9.useDHCP = true;
-          }
-        ];
-        network.inference.eth9.addresses.dynamic.family = "ipv4";
+      clusters.lab = {
+        network.networks.subnet.wide = {
+          addressType = "ipv4";
+          cidr = "10.0.0.0/8";
+        };
+        machines.node = node // {
+          nixosModules = node.nixosModules ++ [
+            {
+              networking.interfaces.eth9.useDHCP = true;
+            }
+          ];
+          network.networks.wide.inference.eth9.addresses.dynamic = { };
+        };
       };
     };
   };
@@ -1965,18 +2180,14 @@ let
     modules = [ modules.addressProviders.default ];
     domain = baseDomain // {
       clusters.lab.machines.node = addressNode // {
-        network = {
+        network.ipv4 = {
           interface.eth1.addresses.duplicate = {
-            ipv4 = {
-              address = "10.0.0.5";
-              prefixLength = 24;
-            };
+            address = "10.0.0.5";
+            prefixLength = 24;
           };
           known.addresses.duplicate = {
-            ipv4 = {
-              address = "10.0.0.6";
-              prefixLength = 24;
-            };
+            address = "10.0.0.6";
+            prefixLength = 24;
           };
         };
       };
@@ -1988,16 +2199,14 @@ let
       modules.addressProviders.default
       ({ config, ... }: {
         extensions.addressProviders.broken = {
-          type = "ip";
+          addressTypes = [ "ipv4" ];
           node = {
             inputOptions = { };
-            addressOptions = config.extensions.addressTypes.ip.declarationOptions;
+            addressOptions = { };
             resolve = _: {
               addresses.extra = {
-                ipv4 = {
-                  address = "10.0.0.9";
-                  prefixLength = 24;
-                };
+                address = "10.0.0.9";
+                prefixLength = 24;
               };
             };
           };
@@ -2006,11 +2215,9 @@ let
     ];
     domain = baseDomain // {
       clusters.lab.machines.node = node // {
-        network.broken.eth0.addresses.declared = {
-          ipv4 = {
-            address = "10.0.0.8";
-            prefixLength = 24;
-          };
+        network.ipv4.broken.eth0.addresses.declared = {
+          address = "10.0.0.8";
+          prefixLength = 24;
         };
       };
     };
@@ -2021,10 +2228,10 @@ let
       modules.addressProviders.default
       ({ lib, config, ... }: {
         extensions.addressProviders.demo = {
-          type = "ip";
+          addressTypes = [ "ipv4" ];
           node = {
             inputOptions = { };
-            addressOptions = config.extensions.addressTypes.ip.declarationOptions;
+            addressOptions = { };
             modules =
               { providerConfig, input, ... }:
               [
@@ -2038,7 +2245,7 @@ let
                 addresses = lib.mapAttrs (
                   _: address:
                   {
-                    inherit (address) ipv4 ipv6;
+                    inherit (address) address prefixLength;
                   }
                 ) providerConfig.${input}.addresses;
               };
@@ -2049,11 +2256,9 @@ let
     domain = baseDomain // {
       clusters.lab = {
         machines.first = node // {
-          network.demo.eth0.addresses.demo = {
-            ipv4 = {
-              address = "10.0.0.10";
-              prefixLength = 24;
-            };
+          network.ipv4.demo.eth0.addresses.demo = {
+            address = "10.0.0.10";
+            prefixLength = 24;
           };
         };
         machines.second = node;
@@ -2090,7 +2295,7 @@ let
       modules.addressProviders.default
       ({ ... }: {
         extensions.addressProviders.bad = {
-          type = "not-registered";
+          addressTypes = [ "not-registered" ];
           node = {
             inputOptions = { };
           };
@@ -2103,63 +2308,66 @@ let
   };
 
   # ── routes ──
-  # A node with two device-backed addresses so every `via` form can be
-  # exercised, plus a second cluster for cross-cluster next hops.
-  # `//` is shallow, so the whole `network` attrset is built in one place.
-  routeNode =
-    extra:
-    node
-    // {
-      network = {
-        interface.eth0.addresses.primary = {
-          tags = [ "uplink" ];
-          ipv4 = {
-            address = "192.0.2.10";
-            prefixLength = 24;
-          };
-        };
-        interface.eth1.addresses.gw = {
-          tags = [ "storage-gw" ];
-          ipv4 = {
-            address = "10.9.9.1";
-            prefixLength = 24;
-          };
-        };
-        routes = extra;
-      };
-    };
+  defaultGateways = {
+    default = { ip = "192.168.122.1"; };
+    alt = { ip = "192.168.122.2"; };
+    router = { address = "router"; };
+    tagged = { tags = [ "uplink-router" ]; };
+  };
 
-  routeCluster =
+  routeHostCluster =
     routes:
     buildCluster {
-      modules = [ modules.default ];
+      modules = [ modules.addressProviders.default ];
       domain = baseDomain // {
-        clusters.lab = {
-          machines.node = routeNode routes;
+        clusters.lab.machines.node = node // {
+          network.ipv4.interface.eth0.addresses.primary = {
+            address = "192.0.2.10";
+            prefixLength = 24;
+            tags = [ "uplink" ];
+          };
+          network.hostRoutes = routes;
         };
       };
     };
 
-  routeClusterWith =
-    { routes ? { }, clusterRoutes ? { }, networks ? { }, knownAddresses ? { } }:
+  routeSubnetCluster =
+    {
+      routes ? { },
+      gateways ? { },
+      networks ? { },
+      membershipOverrides ? { },
+      knownAddresses ? { },
+      nodeHostRoutes ? { },
+    }:
     buildCluster {
-      modules = [ modules.default ];
+      modules = [ modules.addressProviders.default ];
       domain = baseDomain // {
-        clusters = {
-          lab = {
-            network = {
-              inherit networks;
-              known.addresses = knownAddresses;
-              routes = clusterRoutes;
-            };
-            machines.node = routeNode routes;
-          };
-          other = {
-            machines.gw = node // {
-              network.interface.eth9.addresses.primary.ipv4 = {
-                address = "10.9.9.9";
-                prefixLength = 24;
+        clusters.lab = {
+          network.networks.subnet = {
+            lan =
+              {
+                addressType = "ipv4";
+                cidr = "192.168.122.0/24";
+                tags = [ "lan" ];
+                gateways = defaultGateways // gateways;
+                routes = routes;
+              }
+              // lib.optionalAttrs (knownAddresses != { }) {
+                known.addresses = knownAddresses;
               };
+          }
+          // networks;
+          machines.node = node // {
+            network = {
+              networks.lan = {
+                interface.eth0.addresses.primary = {
+                  address = "192.168.122.10";
+                  tags = [ "uplink" ];
+                };
+              }
+              // membershipOverrides;
+              hostRoutes = nodeHostRoutes;
             };
           };
         };
@@ -2168,12 +2376,24 @@ let
 
   # A node that also sets a NixOS default gateway, for the F1 guard.
   routeClusterWithGateway =
-    { gateway ? null, gateway6 ? null, routes ? { } }:
+    { gateway ? null, gateway6 ? null, routes ? { }, nodeHostRoutes ? { } }:
     buildCluster {
-      modules = [ modules.default ];
+      modules = [ modules.addressProviders.default ];
       domain = baseDomain // {
         clusters.lab = {
-          machines.node = routeNode routes // {
+          network.networks.subnet.lan = {
+            addressType = "ipv4";
+            cidr = "192.168.122.0/24";
+            gateways.default = { ip = "192.168.122.1"; };
+            inherit routes;
+          };
+          machines.node = node // {
+            network = {
+              networks.lan.interface.eth0.addresses.primary = {
+                address = "192.168.122.10";
+              };
+              hostRoutes = nodeHostRoutes;
+            };
             nixosModules = node.nixosModules ++ [
               ({ lib, ... }: {
                 networking.defaultGateway = lib.mkIf (gateway != null) gateway;
@@ -2257,7 +2477,7 @@ in
           domain = baseDomain // { clusters = { alpha.machines.node = node; beta.machines.node = node; }; };
         };
       in builtins.attrNames c.colmena == [ "alpha-node" "beta-node" "meta" ]
-        && c.colmena.alpha-node.deployment.targetHost == "node";
+        && c.colmena.alpha-node.deployment.targetHost == null;
     deployCommand =
       lib.hasInfix "--flake '.#alpha-host'" cluster.packages.x86_64-linux.alpha.host.deploy.text
       && lib.hasInfix "-p 2222" cluster.packages.x86_64-linux.alpha.host.deploy.text
@@ -2444,23 +2664,32 @@ in
 
     # ── address providers ──
     addressResolution =
-      addressClusterView.network.addresses.ip.clusterVip.provider == "known"
-      && addressClusterView.network.addresses.ip.clusterVip.input == null
-      && !(addressClusterView.network.addresses.ip ? kubeapi)
-      && addressNodeView.network.addresses.ip.kubeapi.provider == "interface"
-      && addressNodeView.network.addresses.ip.kubeapi.input == "eth1"
-      && addressNodeView.network.addresses.ip.kubeapi.tags == [ "kube-api" ]
-      && addressNodeView.network.addresses.ip.kubeapi.intents.visibility == "cluster"
-      && addressNodeView.network.addresses.ip.podman.ipv4.address == "10.0.0.20"
-      && addressNodeView.network.addresses.ip.primary.provider == "match"
-      && addressNodeView.network.addresses.ip.external.provider == "known"
-      && addressNodeView.network.addresses.ip.external.input == null
-      && addressNodeView.network.addresses.ip.inferred.ipv4.address == "10.0.0.7"
-      && addressClusterConfig.clusters.lab.vms.vm.network.addresses.ip.vmApi.provider == "interface"
-      && addressClusterConfig.clusters.lab.vms.vm.network.addresses.ip.vmApi.input == "eth2"
-      && addressClusterConfig.clusters.lab.vms.vm.network.addresses.ip.vmApi.ipv4.address == "10.0.0.30";
+      addressClusterView.network.addresses.ipv4.clusterVip.provider == "known"
+      && addressClusterView.network.addresses.ipv4.clusterVip.input == null
+      && addressClusterView.network.addresses.ipv4.clusterVip.network == "lan"
+      && addressClusterView.network.addresses.ipv4.clusterVip.prefixLength == 24
+      && !(addressClusterView.network.addresses.ipv4 ? kubeapi)
+      && addressNodeView.network.addresses.ipv4.kubeapi.provider == "interface"
+      && addressNodeView.network.addresses.ipv4.kubeapi.input == "eth1"
+      && addressNodeView.network.addresses.ipv4.kubeapi.tags == [ "kube-api" ]
+      && addressNodeView.network.addresses.ipv4.kubeapi.intents.visibility == "cluster"
+      && addressNodeView.network.addresses.ipv4.podman.address == "10.0.0.20"
+      && addressNodeView.network.addresses.ipv4.primary.provider == "match"
+      && addressNodeView.network.addresses.ipv4.reserved.provider == "known"
+      && addressNodeView.network.addresses.ipv4.reserved.input == null
+      && addressNodeView.network.addresses.ipv4.inferred.address == "10.0.0.7"
+      && addressNodeView.network.addresses.ipv4.management.provider == "known"
+      && addressNodeView.network.addresses.ipv4.management.network == null
+      && addressNodeView.network.addresses.ipv4.management.prefixLength == null
+      && addressClusterConfig.clusters.lab.vms.vm.network.addresses.ipv4.vmApi.provider == "interface"
+      && addressClusterConfig.clusters.lab.vms.vm.network.addresses.ipv4.vmApi.input == "eth2"
+      && addressClusterConfig.clusters.lab.vms.vm.network.addresses.ipv4.vmApi.address == "10.0.0.30"
+      && addressClusterView.network.networks.lan.type == "subnet"
+      && addressClusterView.network.networks.lan.members == [ "node" "vm" ]
+      && addressClusterView.network.networks.lan.addresses.cluster.clusterVip.address == "10.0.0.100"
+      && addressClusterView.network.networks.lan.addresses.nodes.node.main.address == "10.0.0.200";
     addressViewsDeclarationFree =
-      builtins.attrNames addressClusterView.network == [ "addresses" "endpoints" "nameProviders" "names" ]
+      builtins.attrNames addressClusterView.network == [ "addresses" "endpoints" "nameProviders" "names" "networks" ]
       && builtins.attrNames addressNodeView.network == [ "addresses" "endpoints" "nameProviders" "names" ]
       && builtins.attrNames addressClusterConfig.clusters.lab.vms.vm.network == [ "addresses" "endpoints" "nameProviders" "names" ]
       && !(addressClusterView.network ? interface)
@@ -2475,12 +2704,11 @@ in
       ]
       && (builtins.head addressVmConfig.networking.interfaces.eth2.ipv4.addresses).address == "10.0.0.30";
     cidrInference =
-      cidrView.within20.ipv4.address == "10.0.5.7"
-      && cidrView.hostform.ipv4.address == "10.0.5.7"
-      && cidrView.v6.ipv6.address == "fd00:5678::1"
-      && cidrView.zeroIndex.ipv4.address == "10.0.5.7"
-      && cidrView.prefix32.ipv4.address == "10.0.5.7"
-      && cidrView.prefix127.ipv6.address == "fd00:1234::5";
+      cidrView.ipv4.within20.address == "10.0.5.7"
+      && cidrView.ipv6.v6.address == "fd00:5678::1"
+      && cidrView.ipv4.zeroIndex.address == "10.0.5.7"
+      && cidrView.ipv4.prefix32.address == "10.0.5.7"
+      && cidrView.ipv6.prefix127.address == "fd00:1234::5";
     cidrMultiple = failedAddress cidrMultipleCluster;
     cidrDhcpOnly = failedAddress dhcpCluster;
     duplicateAddress = failedAddress duplicateAddressCluster;
@@ -2494,10 +2722,54 @@ in
         entry: entry.attrPath == "lab.demo.check" && entry.kind == "addressProvider"
       ) providerPackageCluster.packageIndex.packages;
     addressTypeRegistry =
-      addressCluster.extensions.addressTypes ? ip
-      && addressCluster.extensions.addressTypes.ip.resolvedOptions ? ipv4
-      && addressCluster.extensions.addressTypes.ip.resolvedOptions ? ipv6;
+      addressCluster.extensions.addressTypes ? ipv4
+      && addressCluster.extensions.addressTypes ? ipv6
+      && !(addressCluster.extensions.addressTypes ? ip)
+      && addressCluster.extensions.addressTypes.ipv4.resolvedOptions ? address
+      && addressCluster.extensions.addressTypes.ipv6.resolvedOptions ? prefixLength;
     unregisteredAddressType = failed unregisteredTypeCluster.nixosConfigurations;
+    deploymentTargetSelectors =
+      lib.hasInfix "10.20.0.10" selectorTargetCluster.packages.x86_64-linux.lab.node.deploy.text
+      && lib.hasInfix "10.20.0.11" selectorTargetCluster.packages.x86_64-linux.lab.tagged.deploy.text;
+    deploymentTargetNull = failed selectorTargetCluster.packages.x86_64-linux.lab.disabled.deploy;
+    deploymentTargetSentinelRejected = failed selectorTargetSentinel.packages.x86_64-linux.lab.node.deploy;
+    deploymentTargetClusterAddressRejected = failed selectorTargetClusterAddress.packages.x86_64-linux.lab.node.deploy;
+    deploymentTargetAmbiguousRejected = failed selectorTargetAmbiguous.packages.x86_64-linux.lab.node.deploy;
+    bridgeInputMerge =
+      bridgeMergeCluster.nixosConfigurations.lab-node.config.networking.bridges.br0.interfaces == [ "eth0" ]
+      && (builtins.head bridgeMergeCluster.nixosConfigurations.lab-node.config.networking.interfaces.br0.ipv4.addresses).address
+      == "10.30.4.10"
+      && (builtins.head bridgeMergeCluster.nixosConfigurations.lab-node.config.networking.interfaces.br0.ipv6.addresses).address
+      == "fd00:30::10"
+      && bridgeMergeCluster.nixosConfigurations.lab-node.config.clusterConfig.clusters.lab.nodes.node.network.addresses.ipv4.a4.prefixLength
+      == 24
+      && bridgeMergeCluster.nixosConfigurations.lab-node.config.clusterConfig.clusters.lab.nodes.node.network.addresses.ipv6.a6.prefixLength
+      == 64;
+    standalonePrefixRequired = failedAddress standalonePrefixFailureCluster;
+    networkLinkedFieldRejected = failedAddress networkLinkedFailureCluster;
+    dualStackEndpoint =
+      let
+        clusterView = dualStackEndpointCluster.nixosConfigurations.lab-node.config.clusterConfig.clusters.lab;
+        api = clusterView.network.endpoints.demo.ip.api;
+        api4 = clusterView.network.endpoints.demo.ip.api4;
+        target = builtins.head api.targets;
+        target4 = builtins.head api4.targets;
+        bind = api.servingNodes.node.bind;
+        nameEntry = clusterView.network.names.dns."demo.lab.example.com";
+      in
+      target.addresses.ipv4.address == "10.50.0.10"
+      && target.addresses.ipv6.address == "fd00:50::10"
+      && bind.mode == "address"
+      && bind.ipv4.address == "10.50.0.10"
+      && bind.ipv6.address == "fd00:50::10"
+      && api.intents.visibility == "cluster"
+      && builtins.length nameEntry.addresses == 2
+      && target4.addresses.ipv4.address == "10.50.0.10"
+      && target4.addresses.ipv6 == null
+      && api4.servingNodes.node.bind.ipv4.address == "10.50.0.10"
+      && api4.servingNodes.node.bind.ipv6 == null
+      && api4.ipFamily == "ipv4";
+    dualStackAmbiguousRejected = failed dualStackAmbiguousCluster.nixosConfigurations.lab-node.config.clusterConfig.clusters.lab.network.endpoints;
     phase3Basics =
       phase3Endpoint.service == "demo"
       && phase3Endpoint.type == "ip"
@@ -2511,7 +2783,8 @@ in
       && phase3Endpoint.intents.visibility == "cluster"
       && builtins.length phase3Endpoint.targets == 1
       && (builtins.head phase3Endpoint.targets).node == "node"
-      && (builtins.head phase3Endpoint.targets).address.ipv4.address == "10.0.0.10"
+      && (builtins.head phase3Endpoint.targets).addresses.ipv4.address == "10.0.0.10"
+      && (builtins.head phase3Endpoint.targets).addresses.ipv6 == null
       && (builtins.head phase3Endpoint.targets).name == "api.demo.lab.example.com"
       && (builtins.head phase3Endpoint.targets).port == 8443
       && phase3Endpoint.names.dns."api.demo.lab.example.com".canonical
@@ -2533,13 +2806,13 @@ in
       builtins.attrNames phase3RoleEndpoint.servingNodes == [ "cp1" ]
       && builtins.length phase3RoleEndpoint.targets == 1
       && (builtins.head phase3RoleEndpoint.targets).node == "cp1"
-      && (builtins.head phase3RoleEndpoint.targets).address.ipv4.address == "10.0.1.11";
+      && (builtins.head phase3RoleEndpoint.targets).addresses.ipv4.address == "10.0.1.11";
     phase3ClusterAddress =
       builtins.attrNames phase3ClusterAddressEndpoint.servingNodes == [ "node" ]
       && phase3ClusterAddressEndpoint.servingNodes.node.bind.mode == "any"
       && phase3ClusterAddressEndpoint.servingNodes.node.bind.ipv4.address == "0.0.0.0"
       && phase3ClusterAddressEndpoint.servingNodes.node.bind.ipv6.address == "::"
-      && (builtins.head phase3ClusterAddressEndpoint.targets).address.ipv4.address == "10.0.2.100"
+      && (builtins.head phase3ClusterAddressEndpoint.targets).addresses.ipv4.address == "10.0.2.100"
       && !((builtins.head phase3ClusterAddressEndpoint.targets) ? node);
     phase3Extension =
       phase3ExtensionEndpoint.service == "extdemo"
@@ -2561,7 +2834,7 @@ in
         endpoint = "db";
       }
       && phase3DependencyView.requires.database.endpoint.name == "db"
-      && (builtins.head phase3DependencyView.requires.database.targets).address.ipv4.address == "10.0.3.10"
+      && (builtins.head phase3DependencyView.requires.database.targets).addresses.ipv4.address == "10.0.3.10"
       && phase3DependencyView.wants.cache.source.external.name == "cache.example.com"
       && phase3DependencyView.wants.cache.source.external.port == 6379
       && phase3DependencyView.wants.cache.endpoint == null
@@ -2599,7 +2872,8 @@ in
       && api.managed
       && api.visibility == "cluster"
       && builtins.length api.addresses == 1
-      && (builtins.head api.addresses).ipv4.address == "10.0.5.10"
+      && (builtins.head api.addresses).address == "10.0.5.10"
+      && (builtins.head api.addresses).addressType == "ipv4"
       && builtins.length api.endpoints == 1
       && (builtins.head api.endpoints).service == "demo"
       && (builtins.head api.endpoints).type == "ip"
@@ -2644,8 +2918,9 @@ in
       && nodeName.nodes == [ "node" ]
       && nodeName.endpoints == [ ]
       && builtins.length nodeName.addresses == 2
-      && (builtins.head nodeName.addresses).ipv4.address == "10.0.10.10"
-      && (builtins.elemAt nodeName.addresses 1).ipv4.address == "10.0.10.11"
+      && (builtins.head nodeName.addresses).address == "10.0.10.10"
+      && (builtins.head nodeName.addresses).addressType == "ipv4"
+      && (builtins.elemAt nodeName.addresses 1).address == "10.0.10.11"
       && nodeAlias.cluster == "lab"
       && nodeAlias.canonical == false
       && nodeAlias.aliasOf == "node.lab.example.com"
@@ -2679,36 +2954,36 @@ in
     phase5NoNodeNames =
       builtins.length phase5NoNodeNamesView.network.names.dns."node.lab.example.com".addresses == 1
       && phase5NoNodeNamesView.network.names.dns."node.lab.example.com".managed == false
-      && (builtins.head phase5NoNodeNamesView.network.names.dns."node.lab.example.com".addresses).ipv4.address
+      && (builtins.head phase5NoNodeNamesView.network.names.dns."node.lab.example.com".addresses).address
       == "10.0.11.10"
       && !(phase5NoNodeNamesView.network.nameProviders.dns.names.dns ? "node.lab.example.com")
       && lib.hasInfix "10.0.11.10 api.demo.lab.example.com" phase5NoNodeNamesHosts
       && !(lib.hasInfix "node.lab.example.com" phase5NoNodeNamesHosts);
     phase2Aliases =
-      phase2ClusterView.network.addresses.ip.clusterAlias.provider == "reference"
-      && phase2ClusterView.network.addresses.ip.clusterAlias.input == "clusterTarget"
-      && phase2ClusterView.network.addresses.ip.clusterAlias.tags == [ "cluster-alias" ]
-      && phase2ClusterView.network.addresses.ip.clusterAlias.intents.visibility == "site"
-      && phase2ClusterView.network.addresses.ip.clusterAlias.ipv4.address == "10.0.1.10"
-      && phase2NodeView.public.provider == "reference"
-      && phase2NodeView.public.input == "primary"
-      && phase2NodeView.public.tags == [ "public-alias" ]
-      && phase2NodeView.public.intents.visibility == "public"
-      && phase2NodeView.public.ipv4.address == "10.0.1.5";
+      phase2ClusterView.network.addresses.ipv4.clusterAlias.provider == "reference"
+      && phase2ClusterView.network.addresses.ipv4.clusterAlias.input == "clusterTarget"
+      && phase2ClusterView.network.addresses.ipv4.clusterAlias.tags == [ "cluster-alias" ]
+      && phase2ClusterView.network.addresses.ipv4.clusterAlias.intents.visibility == "site"
+      && phase2ClusterView.network.addresses.ipv4.clusterAlias.address == "10.0.1.10"
+      && phase2NodeView.ipv4.public.provider == "reference"
+      && phase2NodeView.ipv4.public.input == "primary"
+      && phase2NodeView.ipv4.public.tags == [ "public-alias" ]
+      && phase2NodeView.ipv4.public.intents.visibility == "public"
+      && phase2NodeView.ipv4.public.address == "10.0.1.5";
     phase2NodeAddress =
-      phase2ClusterView.network.addresses.ip.promoted.provider == "nodeAddress"
-      && phase2ClusterView.network.addresses.ip.promoted.input == "cp1"
-      && phase2ClusterView.network.addresses.ip.promoted.tags == [ "promoted" ]
-      && phase2ClusterView.network.addresses.ip.promoted.intents.visibility == "cluster"
-      && phase2ClusterView.network.addresses.ip.promoted.ipv4.address == "10.0.1.5"
-      && phase2ClusterView.network.addresses.ip.vmPromoted.provider == "nodeAddress"
-      && phase2ClusterView.network.addresses.ip.vmPromoted.input == "vm"
-      && phase2ClusterView.network.addresses.ip.vmPromoted.ipv4.address == "10.0.1.30";
+      phase2ClusterView.network.addresses.ipv4.promoted.provider == "nodeAddress"
+      && phase2ClusterView.network.addresses.ipv4.promoted.input == "cp1"
+      && phase2ClusterView.network.addresses.ipv4.promoted.tags == [ "promoted" ]
+      && phase2ClusterView.network.addresses.ipv4.promoted.intents.visibility == "cluster"
+      && phase2ClusterView.network.addresses.ipv4.promoted.address == "10.0.1.5"
+      && phase2ClusterView.network.addresses.ipv4.vmPromoted.provider == "nodeAddress"
+      && phase2ClusterView.network.addresses.ipv4.vmPromoted.input == "vm"
+      && phase2ClusterView.network.addresses.ipv4.vmPromoted.address == "10.0.1.30";
     phase2Keepalived =
-      phase2ClusterView.network.addresses.ip.vip.provider == "keepalived"
-      && phase2ClusterView.network.addresses.ip.vip.input == "api"
-      && phase2ClusterView.network.addresses.ip.vip.tags == [ "vip" ]
-      && phase2ClusterView.network.addresses.ip.vip.ipv4.address == "10.0.1.100"
+      phase2ClusterView.network.addresses.ipv4.vip.provider == "keepalived"
+      && phase2ClusterView.network.addresses.ipv4.vip.input == "api"
+      && phase2ClusterView.network.addresses.ipv4.vip.tags == [ "vip" ]
+      && phase2ClusterView.network.addresses.ipv4.vip.address == "10.0.1.100"
       && phase2KeepalivedConfig.enable
       && phase2KeepalivedConfig.openFirewall
       && phase2KeepalivedConfig.vrrpInstances.api.interface == "eth0"
@@ -2733,25 +3008,25 @@ in
     phase2PriorityCollision = failedNodeKeepalived phase2PriorityCollisionCluster "cp1";
     phase2VridCollision = failedClusterAddress phase2VridCollisionCluster "cp1";
     phase2ExternalAlias =
-      externalAliasView.alias.provider == "externalReference"
-      && externalAliasView.alias.input == "primary"
-      && externalAliasView.alias.tags == [ "external-alias" ]
-      && externalAliasView.alias.ipv4.address == "10.0.1.5";
+      externalAliasView.ipv4.alias.provider == "externalReference"
+      && externalAliasView.ipv4.alias.input == "primary"
+      && externalAliasView.ipv4.alias.tags == [ "external-alias" ]
+      && externalAliasView.ipv4.alias.address == "10.0.1.5";
     phase2InvalidNullProvider = failedAddress invalidNullProviderCluster;
     networkHelpers =
       (clusterLib.network.ip.payload {
-        ipv4 = {
-          address = "10.0.0.7";
-          prefixLength = 24;
-        };
-      }).ipv4.address
+        address = "10.0.0.7";
+        prefixLength = 24;
+      }).address
       == "10.0.0.7"
       && (clusterLib.network.ip.nixosInterfaceAddresses {
-        first.ipv4 = {
+        first = {
+          addressType = "ipv4";
           address = "10.0.0.7";
           prefixLength = 24;
         };
-        second.ipv6 = {
+        second = {
+          addressType = "ipv6";
           address = "fd00::7";
           prefixLength = 64;
         };
@@ -2763,11 +3038,13 @@ in
         }
       ]
       && clusterLib.network.ip.networkdAddresses {
-        first.ipv4 = {
+        first = {
+          addressType = "ipv4";
           address = "10.0.0.7";
           prefixLength = 24;
         };
-        second.ipv6 = {
+        second = {
+          addressType = "ipv6";
           address = "fd00::7";
           prefixLength = 64;
         };
@@ -2781,44 +3058,17 @@ in
         "ipv4"
         "10.0.0.7";
 
-    # ── routes ──
+    # ── routes: hostRoutes escape hatch ──
     routeLiteral =
-      routeCommands (routeCluster {
+      routeCommands (routeHostCluster {
         default = {
           destination = "0.0.0.0/0";
           via = "192.0.2.1";
         };
       }) "node"
       == [ "  if ip route replace 0.0.0.0/0 via 192.0.2.1 proto 240; then" ];
-    routeNamed =
-      routeCommands (routeCluster {
-        lab = {
-          destination = "10.50.0.0/16";
-          via = { address = "gw"; };
-        };
-      }) "node"
-      == [ "  if ip route replace 10.50.0.0/16 via 10.9.9.1 proto 240; then" ];
-    routeTagged =
-      routeCommands (routeCluster {
-        lab = {
-          destination = "10.50.0.0/16";
-          via = { tags = [ "storage-gw" ]; };
-        };
-      }) "node"
-      == [ "  if ip route replace 10.50.0.0/16 via 10.9.9.1 proto 240; then" ];
-    routeDevice =
-      routeCommands (routeCluster {
-        lab = {
-          destination = "10.50.0.0/16";
-          via = {
-            address = "gw";
-            device = "eth1";
-          };
-        };
-      }) "node"
-      == [ "  if ip route replace 10.50.0.0/16 dev eth1 via 10.9.9.1 proto 240; then" ];
     routeLinkScope =
-      routeCommands (routeCluster {
+      routeCommands (routeHostCluster {
         local = {
           destination = "10.60.0.0/16";
           via = { device = "eth1"; };
@@ -2826,18 +3076,15 @@ in
       }) "node"
       == [ "  if ip route replace 10.60.0.0/16 dev eth1 proto 240; then" ];
     routeMultipath =
-      routeCommands (routeCluster {
+      routeCommands (routeHostCluster {
         storage = {
           destination = "10.70.0.0/16";
-          nexthops = [
-            "192.0.2.1"
-            { address = "gw"; }
-          ];
+          nexthops = [ "192.0.2.1" "192.0.2.2" ];
         };
       }) "node"
-      == [ "  if ip route replace 10.70.0.0/16 nexthop via 192.0.2.1 nexthop via 10.9.9.1 proto 240; then" ];
+      == [ "  if ip route replace 10.70.0.0/16 nexthop via 192.0.2.1 nexthop via 192.0.2.2 proto 240; then" ];
     routeMetricAndOptions =
-      routeCommands (routeCluster {
+      routeCommands (routeHostCluster {
         lab = {
           destination = "10.80.0.0/16";
           via = "192.0.2.1";
@@ -2850,7 +3097,7 @@ in
       }) "node"
       == [ "  if ip route replace 10.80.0.0/16 via 192.0.2.1 mtu 1400 scope global metric 100 proto 240; then" ];
     routeIpv6 =
-      routeCommands (routeCluster {
+      routeCommands (routeHostCluster {
         v6 = {
           destination = "2001:db8::/32";
           via = "fd00::1";
@@ -2858,290 +3105,291 @@ in
       }) "node"
       == [ "  if ip -6 route replace 2001:db8::/32 via fd00::1 proto 240; then" ];
 
-    # Cluster networks expand to one route per CIDR.
+    # ── routes: subnet-owned routes and gateways ──
+    routeSubnetLiteral =
+      routeCommands (routeSubnetCluster {
+        routes.default = {
+          destination = "0.0.0.0/0";
+          gateway = "default";
+        };
+      }) "node"
+      == [ "  if ip route replace 0.0.0.0/0 via 192.168.122.1 proto 240; then" ];
+    routeSubnetNamed =
+      routeCommands (routeSubnetCluster {
+        knownAddresses.router = {
+          address = "192.168.122.20";
+          tags = [ "router" ];
+        };
+        routes.named = {
+          destination = "10.50.0.0/16";
+          gateway = "router";
+        };
+      }) "node"
+      == [ "  if ip route replace 10.50.0.0/16 via 192.168.122.20 proto 240; then" ];
+    routeSubnetTagged =
+      routeCommands (routeSubnetCluster {
+        knownAddresses.router = {
+          address = "192.168.122.21";
+          tags = [ "uplink-router" ];
+        };
+        routes.tagged = {
+          destination = "10.50.0.0/16";
+          gateway = "tagged";
+        };
+      }) "node"
+      == [ "  if ip route replace 10.50.0.0/16 via 192.168.122.21 proto 240; then" ];
+    routeSubnetMultipath =
+      routeCommands (routeSubnetCluster {
+        routes.storage = {
+          destination = "10.70.0.0/16";
+          nexthops = [ "default" "alt" ];
+        };
+      }) "node"
+      == [ "  if ip route replace 10.70.0.0/16 nexthop via 192.168.122.1 nexthop via 192.168.122.2 proto 240; then" ];
+    routeSubnetMetricAndOptions =
+      routeCommands (routeSubnetCluster {
+        routes.lab = {
+          destination = "10.80.0.0/16";
+          gateway = "default";
+          metric = 100;
+          options = {
+            scope = "global";
+            mtu = "1400";
+          };
+        };
+      }) "node"
+      == [ "  if ip route replace 10.80.0.0/16 via 192.168.122.1 mtu 1400 scope global metric 100 proto 240; then" ];
     routeNetworkDestination =
       routeCommands
-        (routeClusterWith {
+        (routeSubnetCluster {
           networks.storage = {
-            cidrs = [
-              "10.50.0.0/16"
-              "10.51.0.0/16"
-            ];
+            addressType = "ipv4";
+            cidr = "10.50.0.0/16";
+            tags = [ "storage" ];
+          };
+          networks.backup = {
+            addressType = "ipv4";
+            cidr = "10.51.0.0/16";
             tags = [ "storage" ];
           };
           routes.storage = {
-            destination = { network = "storage"; };
-            via = "192.0.2.1";
+            destination = { network = { tags = [ "storage" ]; }; };
+            gateway = "default";
           };
         })
         "node"
       == [
-        "  if ip route replace 10.50.0.0/16 via 192.0.2.1 proto 240; then"
-        "  if ip route replace 10.51.0.0/16 via 192.0.2.1 proto 240; then"
+        "  if ip route replace 10.51.0.0/16 via 192.168.122.1 proto 240; then"
+        "  if ip route replace 10.50.0.0/16 via 192.168.122.1 proto 240; then"
       ];
-
-    # A cluster route reaches exactly the nodes whose selector resolves.
-    routeClusterInheritance =
+    routeMembershipDisable =
       let
-        c = routeClusterWith {
-          clusterRoutes.storage = {
-            destination = "10.50.0.0/16";
-            via = { tags = [ "storage-gw" ]; };
+        c = routeSubnetCluster {
+          routes.default = {
+            destination = "0.0.0.0/0";
+            gateway = "default";
           };
-        };
-      in
-      routeCommands c "node" == [ "  if ip route replace 10.50.0.0/16 via 10.9.9.1 proto 240; then" ];
-
-    routeClusterInert =
-      let
-        c = routeClusterWith {
-          clusterRoutes.storage = {
-            destination = "10.50.0.0/16";
-            via = { tags = [ "absent-tag" ]; };
-          };
+          membershipOverrides.routes.default = null;
         };
       in
       routeScript c "node" == "";
-
-    # Cluster-scope addresses are shared next hops: a cluster route naming one
-    # resolves on every node, and a node route can use it too.
-    routeClusterAddressBind =
-      let
-        c = routeClusterWith {
-          knownAddresses.gateway = {
-            ipv4 = {
-              address = "192.168.122.1";
-              prefixLength = 24;
-            };
-            tags = [ "uplink" ];
-            intents.visibility = "node";
-          };
-          clusterRoutes.default = {
-            destination = "0.0.0.0/0";
-            via = { address = "gateway"; };
-          };
+    routeMembershipPatch =
+      routeCommands (routeSubnetCluster {
+        routes.default = {
+          destination = "0.0.0.0/0";
+          gateway = "default";
+          metric = 100;
         };
-      in
-      routeCommands c "node"
-      == [ "  if ip route replace 0.0.0.0/0 via 192.168.122.1 proto 240; then" ];
+        membershipOverrides.routes.default = { metric = 300; };
+      }) "node"
+      == [ "  if ip route replace 0.0.0.0/0 via 192.168.122.1 metric 300 proto 240; then" ];
 
-    routeClusterNamedInert =
-      let
-        c = routeClusterWith {
-          clusterRoutes.default = {
-            destination = "0.0.0.0/0";
-            via = { address = "gateway"; };
-          };
-        };
-      in
-      routeScript c "node" == "";
-
-    routeRejectsAmbiguousScopes = failedRoute (routeClusterWith {
-      knownAddresses.gw = {
-        ipv4 = {
-          address = "192.0.2.1";
-          prefixLength = 24;
-        };
-      };
-      routes.lab = {
-        destination = "10.50.0.0/16";
-        via = { address = "gw"; };
+    routeRejectsBothGatewayAndNexthops = failedRoute (routeSubnetCluster {
+      routes.bad = {
+        destination = "10.1.0.0/16";
+        gateway = "default";
+        nexthops = [ "alt" ];
       };
     }) "node";
-
-    routeCrossCluster =
-      routeCommands
-        (routeClusterWith {
-          clusterRoutes.cross = {
-            destination = "10.60.0.0/16";
-            via = {
-              cluster = "other";
-              address = "primary";
-            };
-          };
-        })
-        "node"
-      == [ "  if ip route replace 10.60.0.0/16 via 10.9.9.9 proto 240; then" ];
-
-    # ── route guards ──
-    routeRejectsBothViaAndNexthops = failedRoute (routeCluster {
-      bad = {
-        destination = "10.1.0.0/16";
-        via = "192.0.2.1";
-        nexthops = [ "192.0.2.2" ];
-      };
+    routeRejectsNeither = failedRoute (routeSubnetCluster {
+      routes.bad = { destination = "10.1.0.0/16"; };
     }) "node";
-    routeRejectsNeither = failedRoute (routeCluster {
-      bad = { destination = "10.1.0.0/16"; };
-    }) "node";
-    routeRejectsDuplicateDestination = failedRoute (routeCluster {
-      a = {
+    routeRejectsDuplicateDestination = failedRoute (routeSubnetCluster {
+      routes.a = {
         destination = "10.1.0.0/16";
-        via = "192.0.2.1";
+        gateway = "default";
       };
-      b = {
+      routes.b = {
         destination = "10.1.0.0/16";
-        via = "192.0.2.2";
+        gateway = "alt";
       };
     }) "node";
     routeAllowsDuplicateWithDistinctMetric =
-      routeCommands (routeCluster {
-        a = {
+      routeCommands (routeSubnetCluster {
+        routes.a = {
           destination = "10.1.0.0/16";
-          via = "192.0.2.1";
+          gateway = "default";
           metric = 100;
         };
-        b = {
+        routes.b = {
           destination = "10.1.0.0/16";
-          via = "192.0.2.2";
+          gateway = "alt";
           metric = 200;
         };
       }) "node"
       == [
-        "  if ip route replace 10.1.0.0/16 via 192.0.2.1 metric 100 proto 240; then"
-        "  if ip route replace 10.1.0.0/16 via 192.0.2.2 metric 200 proto 240; then"
+        "  if ip route replace 10.1.0.0/16 via 192.168.122.1 metric 100 proto 240; then"
+        "  if ip route replace 10.1.0.0/16 via 192.168.122.2 metric 200 proto 240; then"
       ];
-    routeRejectsOwnSubnet = failedRoute (routeCluster {
-      bad = {
-        destination = "192.0.2.0/24";
-        via = "192.0.2.1";
+    routeRejectsOwnSubnet = failedRoute (routeSubnetCluster {
+      routes.bad = {
+        destination = "192.168.122.0/24";
+        gateway = "default";
       };
     }) "node";
     routeAllowsOwnSubnetWhenIntentional =
-      routeCommands (routeCluster {
-        ok = {
-          destination = "192.0.2.0/24";
-          via = "192.0.2.1";
+      routeCommands (routeSubnetCluster {
+        routes.ok = {
+          destination = "192.168.122.0/24";
+          gateway = "default";
           allowConnected = true;
         };
       }) "node"
-      == [ "  if ip route replace 192.0.2.0/24 via 192.0.2.1 proto 240; then" ];
-    routeRejectsReservedOption = failedRoute (routeCluster {
-      bad = {
+      == [ "  if ip route replace 192.168.122.0/24 via 192.168.122.1 proto 240; then" ];
+    routeRejectsReservedOption = failedRoute (routeSubnetCluster {
+      routes.bad = {
         destination = "10.2.0.0/16";
-        via = "192.0.2.1";
+        gateway = "default";
         options.table = "100";
       };
     }) "node";
-    routeRejectsUnknownOption = failedRoute (routeCluster {
-      bad = {
+    routeRejectsUnknownOption = failedRoute (routeSubnetCluster {
+      routes.bad = {
         destination = "10.2.0.0/16";
-        via = "192.0.2.1";
+        gateway = "default";
         options.nonsense = "1";
       };
     }) "node";
-    routeRejectsUnknownNetwork = failedRoute (routeCluster {
-      bad = {
+    routeRejectsUnknownNetwork = failedRoute (routeSubnetCluster {
+      routes.bad = {
         destination = { network = "absent"; };
-        via = "192.0.2.1";
+        gateway = "default";
       };
     }) "node";
-    routeRejectsAmbiguousTag = failedRoute (routeCluster {
-      bad = {
+    routeRejectsUnknownGateway = failedRoute (routeSubnetCluster {
+      routes.bad = {
         destination = "10.3.0.0/16";
-        via = { tags = [ ]; };
+        gateway = "missing";
       };
     }) "node";
-    routeRejectsClusterDevice = failedRoute (routeClusterWith {
-      clusterRoutes.bad = {
-        destination = "10.4.0.0/16";
-        via = {
-          address = "primary";
-          device = "eth0";
-        };
+    routeRejectsAmbiguousGatewayTag = failedRoute (routeSubnetCluster {
+      knownAddresses.a = {
+        address = "192.168.122.30";
+        tags = [ "amb" ];
+      };
+      knownAddresses.b = {
+        address = "192.168.122.31";
+        tags = [ "amb" ];
+      };
+      routes.bad = {
+        destination = "10.3.0.0/16";
+        gateway = "tagged";
+      };
+    }) "node";
+    routeRejectsGatewayOutsideSubnet = failedRoute (routeSubnetCluster {
+      gateways.outside.ip = "10.9.9.1";
+      routes.bad = {
+        destination = "10.3.0.0/16";
+        gateway = "outside";
+      };
+    }) "node";
+    routeRejectsDestinationFamily = failedRoute (routeSubnetCluster {
+      routes.bad = {
+        destination = "::/0";
+        gateway = "default";
+      };
+    }) "node";
+    routeGatewayNotResolvedFails = failedRoute (routeSubnetCluster {
+      gateways.selector.address = "missing-router";
+      routes.bad = {
+        destination = "10.3.0.0/16";
+        gateway = "selector";
       };
     }) "node";
 
-    # ── route security ──
-    # A value that would break out of a command line is rejected by the value
-    # pattern before it can reach the script (D56).
-    routeRejectsShellMetacharacters = failedRoute (routeCluster {
+    # ── route security and realization ──
+    routeRejectsShellMetacharacters = failedRoute (routeHostCluster {
       bad = {
         destination = "10.5.0.0/16";
         via = "192.0.2.1";
         options.scope = "global; touch /tmp/pwned";
       };
     }) "node";
-    # Even a value that passes the pattern is rendered as one quoted argument.
     routeQuotesOptionValue =
       let
-        script = routeScript (routeCluster {
-          ok = {
+        script = routeScript (routeSubnetCluster {
+          routes.ok = {
             destination = "10.5.0.0/16";
-            via = "192.0.2.1";
+            gateway = "default";
             options.scope = "global";
           };
         }) "node";
       in
       lib.hasInfix "scope global" script;
-    routeRejectsInjectedDevice = failedRoute (routeCluster {
+    routeRejectsInjectedDevice = failedRoute (routeHostCluster {
       bad = {
         destination = "10.5.0.0/16";
         via = {
-          address = "primary";
+          ip = "192.0.2.1";
           device = "eth0; touch /tmp/pwned";
         };
       };
     }) "node";
-    routeRejectsInjectedOptionValue = failedRoute (routeCluster {
-      bad = {
-        destination = "10.5.0.0/16";
-        via = "192.0.2.1";
-        options.scope = "global; touch /tmp/pwned";
-      };
-    }) "node";
-    # The ownership marker is a framework literal, never configuration.
     routeOwnershipProto =
-      lib.hasInfix "proto 240" (routeScript (routeCluster {
-        default = {
+      lib.hasInfix "proto 240" (routeScript (routeSubnetCluster {
+        routes.default = {
           destination = "0.0.0.0/0";
-          via = "192.0.2.1";
+          gateway = "default";
         };
       }) "node");
-    # The pre-flush is scoped to the ownership marker.
     routeScopedFlush =
-      lib.hasInfix "ip route flush proto 240" (routeScript (routeCluster {
-        default = {
+      lib.hasInfix "ip route flush proto 240" (routeScript (routeSubnetCluster {
+        routes.default = {
           destination = "0.0.0.0/0";
-          via = "192.0.2.1";
+          gateway = "default";
         };
       }) "node");
-    # A failing route must not abort the script before later routes (D51).
     routeFailureIsolation =
       let
-        script = routeScript (routeCluster {
-          a = {
+        script = routeScript (routeSubnetCluster {
+          routes.a = {
             destination = "10.1.0.0/16";
-            via = "192.0.2.1";
+            gateway = "default";
           };
-          b = {
+          routes.b = {
             destination = "10.2.0.0/16";
-            via = "192.0.2.2";
+            gateway = "alt";
           };
         }) "node";
       in
       !(lib.hasInfix "set -e" script)
       && lib.hasInfix "failed=1" script
       && lib.hasInfix "exit 1" script;
-    # The readiness gate tests on-link resolvability, not mere resolvability,
-    # and retries within a bounded window (F7).
     routeReadinessGate =
       let
-        script = routeScript (routeCluster {
-          default = {
+        script = routeScript (routeSubnetCluster {
+          routes.default = {
             destination = "0.0.0.0/0";
-            via = "192.0.2.1";
+            gateway = "default";
           };
         }) "node";
       in
       lib.hasInfix "wait_for_onlink" script
-      && lib.hasInfix "*\" via \"*" script
+      && lib.hasInfix "\" via \"" script
       && lib.hasInfix "while [ \"$i\" -lt \"$tries\" ]" script;
-    # A route that states a device is meant to be off-link, so its gate is the
-    # device existing, not on-link resolvability (F6).
     routeDeviceGate =
       let
-        script = routeScript (routeCluster {
+        script = routeScript (routeHostCluster {
           offlink = {
             destination = "10.9.0.0/16";
             via = {
@@ -3153,9 +3401,8 @@ in
       in
       lib.hasInfix "wait_for_device eth1" script
       && !(lib.hasInfix "wait_for_onlink ipv4" script);
-    # The `ip` field is a literal next hop and can carry a device (F8).
     routeIpField =
-      routeCommands (routeCluster {
+      routeCommands (routeHostCluster {
         offlink = {
           destination = "10.9.0.0/16";
           via = {
@@ -3166,7 +3413,7 @@ in
       }) "node"
       == [ "  if ip route replace 10.9.0.0/16 dev eth1 via 203.0.113.9 onlink proto 240; then" ];
     routeIpFieldNoDevice =
-      routeCommands (routeCluster {
+      routeCommands (routeHostCluster {
         lab = {
           destination = "10.50.0.0/16";
           via = { ip = "192.0.2.1"; };
@@ -3174,64 +3421,50 @@ in
       }) "node"
       == [ "  if ip route replace 10.50.0.0/16 via 192.0.2.1 proto 240; then" ];
     routeIpFieldIpv6 =
-      routeCommands (routeCluster {
+      routeCommands (routeHostCluster {
         lab = {
           destination = "fd00::/8";
           via = { ip = "fd00::1"; };
         };
       }) "node"
       == [ "  if ip -6 route replace fd00::/8 via fd00::1 proto 240; then" ];
-    routeIpFieldRejectsPrefix =
-      failedRoute (routeCluster {
-        lab = {
-          destination = "10.50.0.0/16";
-          via = { ip = "203.0.113.0/24"; };
+    routeIpFieldRejectsPrefix = failedRoute (routeHostCluster {
+      lab = {
+        destination = "10.50.0.0/16";
+        via = { ip = "203.0.113.0/24"; };
+      };
+    }) "node";
+    routeIpFieldRejectsInvalid = failedRoute (routeHostCluster {
+      lab = {
+        destination = "10.50.0.0/16";
+        via = { ip = "not-an-ip"; };
+      };
+    }) "node";
+    routeIpFieldRejectsCluster = failedRoute (routeHostCluster {
+      lab = {
+        destination = "10.50.0.0/16";
+        via = {
+          ip = "203.0.113.9";
+          cluster = "other";
         };
-      }) "node";
-    routeIpFieldRejectsInvalid =
-      failedRoute (routeCluster {
-        lab = {
-          destination = "10.50.0.0/16";
-          via = { ip = "not-an-ip"; };
+      };
+    }) "node";
+    routeIpFieldRejectsBoth = failedRoute (routeHostCluster {
+      lab = {
+        destination = "10.50.0.0/16";
+        via = {
+          ip = "203.0.113.9";
+          address = "gw";
         };
-      }) "node";
-    routeIpFieldRejectsCluster =
-      failedRoute (routeCluster {
-        lab = {
-          destination = "10.50.0.0/16";
-          via = {
-            ip = "203.0.113.9";
-            cluster = "other";
-          };
-        };
-      }) "node";
-    routeIpFieldRejectsBoth =
-      failedRoute (routeCluster {
-        lab = {
-          destination = "10.50.0.0/16";
-          via = {
-            ip = "203.0.113.9";
-            address = "gw";
-          };
-        };
-      }) "node";
-    # A literal IP written into `address` is still rejected (it is a name
-    # selector); the hint text is verified by hand, not by this test.
-    routeAddressRejectsLiteral =
-      failedRoute (routeCluster {
-        lab = {
-          destination = "10.50.0.0/16";
-          via = { address = "203.0.113.9"; };
-        };
-      }) "node";
-    # F1: a framework default route must not silently replace a NixOS gateway.
+      };
+    }) "node";
     routeDefaultConflictsWithGateway =
       let
         messages = failedAssertions (routeClusterWithGateway {
-          gateway = "192.0.2.1";
+          gateway = "192.168.122.1";
           routes.default = {
             destination = "0.0.0.0/0";
-            via = "192.0.2.1";
+            gateway = "default";
           };
         }) "node";
       in
@@ -3240,9 +3473,9 @@ in
       let
         messages = failedAssertions (routeClusterWithGateway {
           gateway6 = "fd00::1";
-          routes.default = {
+          nodeHostRoutes.default = {
             destination = "::/0";
-            via = "fd00::1";
+            via = { ip = "fd00::1"; };
           };
         }) "node";
       in
@@ -3250,23 +3483,23 @@ in
     routeNonDefaultWithGatewayIsAllowed =
       let
         messages = failedAssertions (routeClusterWithGateway {
-          gateway = "192.0.2.1";
+          gateway = "192.168.122.1";
           routes.lab = {
             destination = "10.50.0.0/16";
-            via = "192.0.2.1";
+            gateway = "default";
           };
         }) "node";
       in
-      !(builtins.any (message: lib.hasInfix "network.routes default" message) messages);
+      !(builtins.any (message: lib.hasInfix "framework default route" message) messages);
     routeDefaultWithoutGatewayIsAllowed =
       let
         messages = failedAssertions (routeClusterWithGateway {
           routes.default = {
             destination = "0.0.0.0/0";
-            via = "192.0.2.1";
+            gateway = "default";
           };
         }) "node";
       in
-      !(builtins.any (message: lib.hasInfix "network.routes default" message) messages);
+      !(builtins.any (message: lib.hasInfix "framework default route" message) messages);
   };
 }

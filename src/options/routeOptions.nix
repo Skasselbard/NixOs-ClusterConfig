@@ -1,9 +1,8 @@
-# Route and cluster-network declaration options.
+# Route option schemas.
 #
-# Routes are framework-owned (D39) and add no field to the address-provider
-# contract (D45). The device belongs to the next hop (D40) and is a plain name
-# (D41). `onlink` is derived, never declared (D42). `options` is an allowlist
-# (D60) and `type` is restricted to unicast (D61).
+# Routes belong to the built-in `subnet` network type; `hostRoutes` is the
+# low-level node-scope escape hatch. Both share the route-realization engine
+# and its safety guards (D39-D67, D78).
 { lib }:
 
 let
@@ -12,6 +11,7 @@ let
 
   attrsOf = lib.types.attrsOf;
   either = lib.types.either;
+  enum = lib.types.enum;
   int = lib.types.int;
   listOf = lib.types.listOf;
   nullOr = lib.types.nullOr;
@@ -19,12 +19,8 @@ let
   strMatching = lib.types.strMatching;
   submodule = lib.types.submodule;
 
-  # A device name is a plain kernel name. The pattern is defence in depth on
-  # top of argument quoting (D56).
   devicePattern = "[A-Za-z0-9_.:@-]+";
 
-  # `options` is an allowlist, not free-form (D60). Keys are validated by the
-  # option type; values are validated by the resolver.
   allowedOptionKeys = [
     "scope"
     "src"
@@ -37,7 +33,6 @@ let
     "quickack"
   ];
 
-  # Rejected outright, with a message that points at the owning phase.
   reservedOptionKeys = [
     "table"
     "onlink"
@@ -49,87 +44,125 @@ let
   ];
 
   deviceOption = mkOption {
-    description = ''
-      The kernel device that must carry this next hop.
-
-      A plain device name. There is no device registry and no tag selector
-      (D41). The framework does not validate the name against the declared
-      providers; a wrong name fails loudly at activation.
-    '';
+    description = "Optional kernel device carrying this next hop.";
     type = nullOr (strMatching devicePattern);
     default = null;
   };
 
-  selectorOptions = {
+  hostSelectorOptions = {
     ip = mkOption {
-      description = ''
-        A literal next-hop address (IPv4 or IPv6 host address, not a prefix).
-
-        Use this when the next hop is a value you write down rather than a
-        reference the framework resolves. It is the only form that can carry a
-        `device`, which an off-link next hop requires.
-      '';
+      description = "Literal next-hop host address (IPv4 or IPv6).";
       type = nullOr str;
       default = null;
     };
-
-    address = mkOption {
-      description = ''
-        An address entry name under `network.addresses.ip`, in node scope or
-        cluster scope. Not a DNS name and not a literal IP. Use `ip` for a
-        literal next-hop address.
-      '';
-      type = nullOr str;
-      default = null;
-    };
-
-    tags = mkOption {
-      description = "Tags the next-hop address must all carry.";
-      type = listOf str;
-      default = [ ];
-    };
-
-    cluster = mkOption {
-      description = ''
-        Cluster to resolve the next hop in. Defaults to the node's own cluster,
-        where node and cluster-scope addresses are eligible. A foreign cluster
-        resolves its cluster-scope and node addresses.
-      '';
-      type = nullOr str;
-      default = null;
-    };
-
     device = deviceOption;
   };
 
-  viaType = either str (submodule { options = selectorOptions; });
+  hostViaType = either str (submodule { options = hostSelectorOptions; });
 
-  nexthopType = either str (submodule {
-    options = selectorOptions // {
+  hostNexthopType = either str (submodule {
+    options = hostSelectorOptions // {
       weight = mkOption {
-        description = "Relative weight of this next hop in a multipath route.";
-        type = nullOr int;
-        default = null;
-      };
-
-      metric = mkOption {
-        description = "Per-next-hop metric.";
+        description = "Relative weight in a multipath route.";
         type = nullOr int;
         default = null;
       };
     };
   });
 
-  destinationType = either str (submodule {
+  commonRouteOptions = {
+    metric = mkOption {
+      description = "Route preference. Default routes may differ by metric.";
+      type = nullOr int;
+      default = null;
+    };
+
+    type = mkOption {
+      description = "Route type. Only unicast is supported.";
+      type = enum [ "unicast" ];
+      default = "unicast";
+    };
+
+    options = mkOption {
+      description = "Allowlisted route options passed to `ip route`.";
+      type = attrsOf str;
+      default = { };
+    };
+
+    allowConnected = mkOption {
+      description = "Permit the route to capture one of the node's connected prefixes.";
+      type = lib.types.bool;
+      default = false;
+    };
+  };
+
+  hostRouteType = submodule {
+    options = {
+      destination = mkOption {
+        description = "Destination CIDR prefix.";
+        type = str;
+      };
+      via = mkOption {
+        description = "One literal/device next hop; mutually exclusive with nexthops.";
+        type = nullOr hostViaType;
+        default = null;
+      };
+      nexthops = mkOption {
+        description = "Several literal/device next hops realized as one multipath route.";
+        type = nullOr (listOf hostNexthopType);
+        default = null;
+      };
+    } // commonRouteOptions;
+  };
+
+  hostRoutesOption = mkOption {
+    description = "Node-local routes outside the network-type model.";
+    type = attrsOf hostRouteType;
+    default = { };
+  };
+
+  gatewayType = submodule {
+    options = {
+      ip = mkOption {
+        description = "Literal gateway IP on the subnet.";
+        type = nullOr str;
+        default = null;
+      };
+      address = mkOption {
+        description = "Address name in the same network.";
+        type = nullOr str;
+        default = null;
+      };
+      tags = mkOption {
+        description = "Tags selecting one address in the same network.";
+        type = listOf str;
+        default = [ ];
+      };
+    };
+  };
+
+  subnetGatewayNexthopType = either str (submodule {
+    options = {
+      gateway = mkOption {
+        description = "Named subnet gateway.";
+        type = str;
+      };
+      weight = mkOption {
+        description = "Relative weight in the multipath route.";
+        type = nullOr int;
+        default = null;
+      };
+    };
+  });
+
+  subnetDestinationType = either str (submodule {
     options = {
       network = mkOption {
-        description = ''
-          A cluster network by name, or by tags. Expands to one route per CIDR.
-        '';
+        description = "Subnet network name or tag selector; expands to its CIDR.";
         type = either str (submodule {
           options = {
             tags = mkOption {
-              description = "Tags the cluster network must all carry.";
+              description = "Tags the target network must all carry.";
               type = listOf str;
               default = [ ];
             };
@@ -139,111 +172,77 @@ let
     };
   });
 
-  routeType = submodule {
+  subnetRouteType = submodule {
     options = {
       destination = mkOption {
-        description = ''
-          A CIDR prefix, or a cluster network reference. `0.0.0.0/0` and `::/0`
-          are default routes.
-        '';
-        type = destinationType;
+        description = "Destination CIDR or subnet network selector.";
+        type = subnetDestinationType;
       };
-
-      via = mkOption {
-        description = "One next hop. Mutually exclusive with `nexthops`.";
-        type = nullOr viaType;
+      gateway = mkOption {
+        description = "Named subnet gateway; mutually exclusive with nexthops.";
+        type = nullOr str;
         default = null;
       };
-
       nexthops = mkOption {
-        description = ''
-          Several next hops realised as one multipath route. Mutually exclusive
-          with `via`. Entries are the same forms `via` accepts.
-        '';
-        type = nullOr (listOf nexthopType);
+        description = "Named subnet gateways forming one multipath route.";
+        type = nullOr (listOf subnetGatewayNexthopType);
         default = null;
       };
+    } // commonRouteOptions;
+  };
 
+  routePatchType = submodule {
+    options = {
+      destination = mkOption {
+        description = "Override destination CIDR or subnet selector.";
+        type = nullOr subnetDestinationType;
+        default = null;
+      };
+      gateway = mkOption {
+        description = "Override gateway name.";
+        type = nullOr str;
+        default = null;
+      };
+      nexthops = mkOption {
+        description = "Override nexthop list.";
+        type = nullOr (listOf subnetGatewayNexthopType);
+        default = null;
+      };
       metric = mkOption {
-        description = "Route preference. Several default routes differ by metric.";
+        description = "Override route metric.";
         type = nullOr int;
         default = null;
       };
-
       type = mkOption {
-        description = ''
-          Route type. Only `unicast` is supported in this phase (D61).
-        '';
-        type = lib.types.enum [ "unicast" ];
-        default = "unicast";
+        description = "Override route type.";
+        type = nullOr (enum [ "unicast" ]);
+        default = null;
       };
-
       options = mkOption {
-        description = ''
-          Allowlisted route options passed to `ip route` (D60). Unknown keys are
-          rejected by name.
-        '';
-        type = attrsOf str;
-        default = { };
+        description = "Override allowlisted route options.";
+        type = nullOr (attrsOf str);
+        default = null;
       };
-
       allowConnected = mkOption {
-        description = ''
-          Permit this route to capture one of the node's own connected prefixes.
-
-          Off by default: a route that shadows a connected prefix can lock a node
-          out of its own management network (D58). Set this only when that is
-          intentional.
-        '';
-        type = lib.types.bool;
-        default = false;
+        description = "Override allowConnected.";
+        type = nullOr lib.types.bool;
+        default = null;
       };
     };
-  };
-
-  routesOption = mkOption {
-    description = "Route declarations.";
-    type = attrsOf routeType;
-    default = { };
-  };
-
-  networkType = submodule {
-    options = {
-      cidrs = mkOption {
-        description = "The prefixes this cluster network names.";
-        type = listOf str;
-        default = [ ];
-      };
-
-      tags = mkOption {
-        description = "Tags used to select this network as a route destination.";
-        type = listOf str;
-        default = [ ];
-      };
-    };
-  };
-
-  networksOption = mkOption {
-    description = ''
-      Named prefix sets that a route may use as a destination. A name, a list of
-      prefixes, and tags only: no overlay, no address generation, no DNS, no
-      routing protocol (D47).
-    '';
-    type = attrsOf networkType;
-    default = { };
   };
 
 in
 {
   inherit
     allowedOptionKeys
-    destinationType
+    commonRouteOptions
     devicePattern
-    networksOption
-    nexthopType
+    gatewayType
+    hostRouteType
+    hostRoutesOption
     reservedOptionKeys
-    routeType
-    routesOption
-    viaType
+    routePatchType
+    subnetGatewayNexthopType
+    subnetRouteType
     ;
 }

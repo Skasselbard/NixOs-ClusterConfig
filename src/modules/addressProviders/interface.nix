@@ -3,17 +3,16 @@
 { config, lib, clusterlib, ... }:
 
 let
-  # Provider-facing IP helpers live in clusterlib so external providers use the
-  # same representation as the built-ins.
   ip = clusterlib.network.ip;
 in
 {
   config.extensions.addressProviders.interface = {
-    type = "ip";
+    addressTypes = [ "ipv4" "ipv6" ];
+    requiresPrefix = true;
 
     node = {
       inputOptions = { };
-      addressOptions = config.extensions.addressTypes.ip.declarationOptions;
+      addressOptions = { };
 
       modules =
         { providerConfig, input, ... }:

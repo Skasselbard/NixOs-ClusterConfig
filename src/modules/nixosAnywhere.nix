@@ -15,6 +15,7 @@ let # imports
   enum = lib.types.enum;
 
   nixos-anywhere = flakeInputs.nixos-anywhere;
+  targetResolver = import ../network/deploymentTarget.nix { inherit lib; };
 
   getFormatScript =
     { clusterConfig }:
@@ -62,12 +63,18 @@ in
           nodeName = this.name;
           deploymentConfig = this.deployment;
           host =
-            if deploymentConfig.targetHost == null then
+            let
+              resolved = targetResolver.resolve {
+                inherit clusterConfig;
+                clusterName = clusterConfig.clusters.this.name;
+                inherit nodeName;
+                targetHost = deploymentConfig.targetHost;
+              };
+            in
+            if resolved == null then
               throw "clusterConfig: ${nodeName} has no remote targetHost"
-            else if deploymentConfig.targetHost == "{hostname}" then
-              nodeName
             else
-              deploymentConfig.targetHost;
+              resolved;
           target =
             (lib.optionalString (deploymentConfig.targetUser != null) "${deploymentConfig.targetUser}@") + host;
           port = lib.optionalString (
@@ -131,12 +138,18 @@ in
           formatScript = getFormatScript { inherit clusterConfig; };
           cfg = this.deployment;
           host =
-            if cfg.targetHost == null then
+            let
+              resolved = targetResolver.resolve {
+                inherit clusterConfig;
+                clusterName = clusterConfig.clusters.this.name;
+                inherit nodeName;
+                targetHost = cfg.targetHost;
+              };
+            in
+            if resolved == null then
               throw "clusterConfig: ${nodeName} has no remote targetHost"
-            else if cfg.targetHost == "{hostname}" then
-              nodeName
             else
-              cfg.targetHost;
+              resolved;
           target = (lib.optionalString (cfg.targetUser != null) "${cfg.targetUser}@") + host;
           port = lib.optionalString (cfg.targetPort != null) "-p ${toString cfg.targetPort}";
           uriHost = if lib.hasInfix ":" host then "[${host}]" else host;

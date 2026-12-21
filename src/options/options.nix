@@ -72,9 +72,9 @@ let
   );
 
   nodeNetworkOptions =
-    networkOptions.networkOptionsForScope "node"
+    networkOptions.nodeNetworkOptions
     // {
-      routes = routeOptions.routesOption;
+      hostRoutes = routeOptions.hostRoutesOption;
     }
     // lib.optionalAttrs (nodeNameTypeNames != [ ]) {
       name = mkOption {
@@ -111,10 +111,7 @@ let
           its own option tree under network.<provider>.
         '';
         type = submodule {
-          options = networkOptions.networkOptionsForScope "cluster" // {
-            routes = routeOptions.routesOption;
-            networks = routeOptions.networksOption;
-          };
+          options = networkOptions.clusterNetworkOptions;
         };
         default = { };
       };

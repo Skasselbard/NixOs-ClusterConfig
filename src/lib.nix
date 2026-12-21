@@ -8,6 +8,7 @@ let
   filters = import ./filters.nix { inherit lib; };
   vmlib = import ./modules/vms/lib.nix { inherit lib; };
   addressResolver = import ./network/addresses.nix { inherit lib; };
+  networkResolver = import ./network/networks.nix { inherit lib; };
   nameResolver = import ./network/names.nix { inherit lib; };
 
   # Public provider-author helpers. The full resolver stays private because its
@@ -242,22 +243,32 @@ let
               in
               let
 
-                networkBase = {
-                  addresses = addressResolver.resolveScope {
-                    inherit config clusterName;
-                    clusterConfig = currentClusterConfig;
-                    scope = "cluster";
-                    network = clusterDefinition.network or { };
-                  };
-                  endpoints = clusterDefinition.network.endpoints or { };
+                clusterAddresses = addressResolver.resolveScope {
+                  inherit config clusterName;
+                  clusterConfig = currentClusterConfig;
+                  scope = "cluster";
+                  network = clusterDefinition.network or { };
                 };
+
+                rawNodeDefinitions =
+                  (clusterDefinition.machines or { }) // (clusterDefinition.vms or { });
 
                 clusterWithoutNames = rec {
 
                   fqdn = "${clusterName}.${config.domain.suffix}";
                   name = "${clusterName}";
 
-                  network = networkBase;
+                  network = {
+                    addresses = clusterAddresses;
+                    endpoints = clusterDefinition.network.endpoints or { };
+                    networks = networkResolver.resolve {
+                      inherit config clusterName;
+                      clusterNetwork = clusterDefinition.network or { };
+                      nodeDefinitions = rawNodeDefinitions;
+                      clusterAddresses = clusterAddresses;
+                      nodes = nodes;
+                    };
+                  };
 
                 # users TODO: add users?
 
@@ -393,7 +404,7 @@ let
               in
               clusterWithoutNames
               // {
-                network = networkBase // {
+                network = clusterWithoutNames.network // {
                   inherit (namesResolution) names;
                   nameProviders = namesResolution.providerViews;
                 };

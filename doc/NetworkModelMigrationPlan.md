@@ -1544,36 +1544,36 @@ machines.vm0.network.hostRoutes.offlink = {
 - [x] Update design docs first: `ClusterNetworks.md`, `NodeAddresses.md`, `AddressProviders.md`,
       `Routes.md`, `ServiceEndpoints.md`, `NameProviders.md`, `Extensions.md`, `Concepts.md`,
       `GettingStarted.md`, `VirtualMachines.md`, `Decisions.md`.
-- [ ] Add `extensions.addressTypes` split/placements and built-in `ipv4`/`ipv6` types; remove
+- [x] Add `extensions.addressTypes` split/placements and built-in `ipv4`/`ipv6` types; remove
       the single `ip` payload schema and address-level prefix wrapper. Add `networkLinkedFields`
       and standalone manual `prefixLength` validation.
-- [ ] Add `extensions.networkTypes` registry with registered-address-type validation, `subnet`
+- [x] Add `extensions.networkTypes` registry with registered-address-type validation, `subnet`
       built-in type, declaration/resolved options, `validateAddress`, `deriveAddress`, and
       route/gateway schema.
-- [ ] Implement cluster `network.networks.<type>.<name>` and node `network.networks.<name>`
+- [x] Implement cluster `network.networks.<type>.<name>` and node `network.networks.<name>`
       membership declarations, cluster/node provider declaration flattening and Nix-option-based
       merging (plus optional provider merge hook), and standalone `network.<addressType>.<provider>...`
       roots.
-- [ ] Implement resolved network views with `members` and grouped `addresses` (`cluster` and
+- [x] Implement resolved network views with `members` and grouped `addresses` (`cluster` and
       `nodes`); leave names as a future filtered reference view.
-- [ ] Update address providers to concrete address types (`ipv4`/`ipv6`), membership placement,
+- [x] Update address providers to concrete address types (`ipv4`/`ipv6`), membership placement,
       network-derived linked fields or standalone explicit prefix, same-network alias rules, and
       provider validation. Bridge-style shared input declarations must merge with provider option
       semantics (unique-list where appropriate).
-- [ ] Replace `deployment.targetHost` special `"{hostname}"` handling with literal/null or a
+- [x] Replace `deployment.targetHost` special `"{hostname}"` handling with literal/null or a
       node-scope address selector resolving exactly one node address; update deploy/create/format,
       Colmena, nixosAnywhere, secret-service tooling, and docs.
-- [ ] Implement subnet network type gateways (literal/address/tags, per-node resolution) and
+- [x] Implement subnet network type gateways (literal/address/tags, per-node resolution) and
       subnet routes (destinations, family, metrics, multipath, realization on members).
-- [ ] Adapt existing route realization engine and guards; add membership route overrides and
+- [x] Adapt existing route realization engine and guards; add membership route overrides and
       the low-level `network.hostRoutes` escape hatch; remove old cluster/node `network.routes`.
-- [ ] Update `ip` endpoint type for accepted address types, `ipFamily`, multi-address tag
+- [x] Update `ip` endpoint type for accepted address types, `ipFamily`, multi-address tag
       selection, family-map targets/binds, and per-type D29 validation.
-- [ ] Update name aggregation and DNS provider for typed addresses, A/AAAA emission, and
+- [x] Update name aggregation and DNS provider for typed addresses, A/AAAA emission, and
       multi-family names.
-- [ ] Migrate active examples/tests and add focused evaluation tests for all new rules; keep the
+- [x] Migrate active examples/tests and add focused evaluation tests for all new rules; keep the
       tree evaluable at the end of the phase.
-- [ ] Run `nix flake check` and `./tests/tooling.sh`.
+- [x] Run `nix flake check` and `./tests/tooling.sh`.
 
 ### Exit criteria
 
@@ -1597,7 +1597,7 @@ machines.vm0.network.hostRoutes.offlink = {
 - No compatibility shims remain; tests and active examples evaluate.
 - Phase 9 then repeats the example-curriculum review/validation against this new surface.
 
-**Status:** started — target design docs are updated; implementation is pending in this phase.
+**Status:** completed — the network-type/address/route/deployment-target model is implemented; evaluation tests, tooling tests, and active examples 01–06 evaluate. Example 08 still hits the pre-existing microvm/nixpkgs initrd bootstrap issue.
 
 ## Phase 9 — Example curriculum review and implementation
 

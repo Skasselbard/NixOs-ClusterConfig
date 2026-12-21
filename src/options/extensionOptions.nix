@@ -50,6 +50,10 @@ let
     inherit lib optionTreeValueWorkaround;
   };
 
+  networkTypeOptions = import ./networkTypeOptions.nix {
+    inherit lib optionTreeValueWorkaround;
+  };
+
   endpointTypeOptions = import ./endpointTypeOptions.nix {
     inherit lib optionTreeValueWorkaround;
   };
@@ -112,6 +116,8 @@ let
   extensionType = {
 
     addressTypes = addressTypeOptions.addressTypes;
+
+    networkTypes = networkTypeOptions.networkTypes;
 
     addressProviders = addressProviderOptions.addressProviders;
 

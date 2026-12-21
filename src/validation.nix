@@ -24,27 +24,31 @@ let
   # Address registries are validated after evaluation because their names are
   # config values. Reading them while declaring the extension options would
   # create a config -> option-type -> config cycle.
-  reservedProviderNames = [
+  reservedNetworkRootNames = [
     "addresses"
     "endpoints"
+    "hostRoutes"
     "name"
     "names"
     "nameProviders"
-    "routes"
     "networks"
+    "routes"
   ];
 
   reservedAddressOptionNames = [
+    "addressType"
     "addresses"
-    "tags"
     "intents"
+    "network"
+    "tags"
   ];
 
   reservedResolvedAddressNames = [
     "provider"
     "input"
-    "tags"
     "intents"
+    "network"
+    "tags"
   ];
 
   addressProviders = config.extensions.addressProviders;
@@ -78,21 +82,34 @@ let
       name: builtins.elem name reservedResolvedAddressNames
     ) (builtins.attrNames (addressType.resolvedOptions or { }));
 
+  networkTypes = config.extensions.networkTypes;
+  networkTypeNames = builtins.attrNames networkTypes;
+
   addressRegistryChecks =
     lib.concatMap (
       providerName:
       let
         provider = addressProviders.${providerName};
+        supported = provider.addressTypes;
+        unknownTypes =
+          if supported == null then
+            [ ]
+          else
+            builtins.filter (typeName: !(builtins.hasAttr typeName addressTypes)) supported;
+        collidesWithNetworkType =
+          (provider.cluster or null) != null
+          && lib.any (
+            typeName:
+            builtins.elem providerName (builtins.attrNames networkTypes.${typeName}.declarationOptions or { })
+          ) networkTypeNames;
+        collidesWithMembership =
+          (provider.node or null) != null
+          && lib.any (
+            typeName:
+            builtins.elem providerName (builtins.attrNames networkTypes.${typeName}.membershipOptions or { })
+          ) networkTypeNames;
       in
       [
-        (
-          if builtins.elem providerName reservedProviderNames then
-            throw "clusterConfig: address provider name '${providerName}' collides with the framework network namespaces: ${
-              lib.concatStringsSep ", " reservedProviderNames
-            }"
-          else
-            true
-        )
         (
           if (provider.node or null) == null && (provider.cluster or null) == null then
             throw "clusterConfig: address provider '${providerName}' must declare a node and/or cluster scope"
@@ -100,19 +117,24 @@ let
             true
         )
         (
-          if
-            provider.type != null
-            && !(builtins.hasAttr provider.type addressTypes)
-          then
-            throw "clusterConfig: address provider '${providerName}' uses unregistered address type '${provider.type}'. Registered address types: ${
-              lib.concatStringsSep ", " addressTypeNames
-            }"
+          if unknownTypes != [ ] then
+            throw "clusterConfig: address provider '${providerName}' uses unregistered address type(s): ${
+              lib.concatStringsSep ", " unknownTypes
+            }. Registered address types: ${lib.concatStringsSep ", " addressTypeNames}"
+          else
+            true
+        )
+        (
+          if collidesWithNetworkType then
+            throw "clusterConfig: address provider '${providerName}' collides with a cluster network declaration option"
+          else if collidesWithMembership then
+            throw "clusterConfig: address provider '${providerName}' collides with a node network membership option"
           else
             true
         )
         (
           if scopeReservedConflict provider "node" || scopeReservedConflict provider "cluster" then
-            throw "clusterConfig: address provider '${providerName}' options must not redeclare the framework fields addresses, tags, or intents"
+            throw "clusterConfig: address provider '${providerName}' options must not redeclare the framework fields addresses, tags, intents, addressType, or network"
           else
             true
         )
@@ -120,13 +142,128 @@ let
     ) addressProviderNames
     ++ map (
       addressTypeName:
-      if resolvedAddressOptionConflict addressTypes.${addressTypeName} then
-        throw "clusterConfig: address type '${addressTypeName}' must not redeclare the framework fields provider, input, tags, or intents"
+      if builtins.elem addressTypeName reservedNetworkRootNames then
+        throw "clusterConfig: address type name '${addressTypeName}' collides with the framework network namespaces: ${
+          lib.concatStringsSep ", " reservedNetworkRootNames
+        }"
+      else if resolvedAddressOptionConflict addressTypes.${addressTypeName} then
+        throw "clusterConfig: address type '${addressTypeName}' must not redeclare the framework fields provider, input, network, tags, or intents"
+      else if (addressTypes.${addressTypeName}.placements or [ ]) == [ ] then
+        throw "clusterConfig: address type '${addressTypeName}' must declare at least one placement"
       else
         true
-    ) addressTypeNames;
+    ) addressTypeNames
+    ++ lib.concatMap (
+      networkTypeName:
+      let
+        networkType = networkTypes.${networkTypeName};
+        unknownAddressTypes = builtins.filter (
+          typeName: !(builtins.hasAttr typeName addressTypes)
+        ) (networkType.addressTypes or [ ]);
+      in
+      [
+        (
+          if (networkType.addressTypes or [ ]) == [ ] then
+            throw "clusterConfig: network type '${networkTypeName}' must declare at least one address type"
+          else if unknownAddressTypes != [ ] then
+            throw "clusterConfig: network type '${networkTypeName}' uses unregistered address type(s): ${
+              lib.concatStringsSep ", " unknownAddressTypes
+            }. Registered address types: ${lib.concatStringsSep ", " addressTypeNames}"
+          else
+            true
+        )
+      ]
+    ) networkTypeNames
+    ++ lib.concatMap (
+      clusterName:
+      let
+        cluster = clusters.${clusterName};
+        networkTypesByName = (cluster.network or { }).networks or { };
+        declarations = lib.concatMap (
+          typeName:
+          map (name: { inherit name typeName; }) (builtins.attrNames (networkTypesByName.${typeName} or { }))
+        ) networkTypeNames;
+        duplicateNames = lib.unique (
+          builtins.filter (
+            name: builtins.length (builtins.filter (entry: entry.name == name) declarations) > 1
+          ) (map (entry: entry.name) declarations)
+        );
+      in
+      [
+        (
+          if duplicateNames != [ ] then
+            throw "clusterConfig: network name(s) declared more than once in cluster '${clusterName}': ${
+              lib.concatStringsSep ", " duplicateNames
+            }"
+          else
+            true
+        )
+      ]
+    ) clusterNames;
+  networkDeclarationChecks = lib.concatMap (
+    clusterName:
+    let
+      cluster = clusters.${clusterName};
+      networkDecls = (cluster.network or { }).networks or { };
+      nodeDefinitions = (cluster.machines or { }) // (cluster.vms or { });
+      declaredNames = lib.concatMap (
+        typeName: builtins.attrNames (networkDecls.${typeName} or { })
+      ) networkTypeNames;
+      payloadChecks = lib.concatMap (
+        typeName:
+        let
+          typeDefinition = networkTypes.${typeName};
+          declarations = networkDecls.${typeName} or { };
+        in
+        map (
+          name:
+          let
+            declaration = declarations.${name};
+            payload = builtins.intersectAttrs (typeDefinition.declarationOptions or { }) declaration;
+          in
+          if typeDefinition.validate == null then
+            true
+          else
+            builtins.deepSeq (typeDefinition.validate { inherit name payload; }) true
+        ) (builtins.attrNames declarations)
+      ) networkTypeNames;
+      membershipChecks = map (
+        nodeName:
+        let
+          memberships = ((nodeDefinitions.${nodeName}.network or { }).networks or { });
+          unknown = builtins.filter (
+            name: !(builtins.elem name declaredNames)
+          ) (builtins.attrNames memberships);
+        in
+        if unknown != [ ] then
+          throw "clusterConfig: node '${nodeName}' in cluster '${clusterName}' belongs to unknown network(s): ${
+            lib.concatStringsSep ", " unknown
+          }"
+        else
+          true
+      ) (builtins.attrNames nodeDefinitions);
+    in
+    payloadChecks ++ membershipChecks
+  ) clusterNames;
+
   endpointTypes = config.extensions.endpointTypes;
   endpointTypeNames = builtins.attrNames endpointTypes;
+
+  endpointTypeRegistryChecks = map (
+    typeName:
+    let
+      endpointType = endpointTypes.${typeName};
+      unknownTypes = builtins.filter (
+        addressTypeName: !(builtins.hasAttr addressTypeName addressTypes)
+      ) (endpointType.addressTypes or [ ]);
+    in
+    if unknownTypes != [ ] then
+      throw "clusterConfig: endpoint type '${typeName}' uses unregistered address type(s): ${
+        lib.concatStringsSep ", " unknownTypes
+      }"
+    else
+      true
+  ) endpointTypeNames;
   nameTypes = config.extensions.nameTypes;
   nameTypeNames = builtins.attrNames nameTypes;
   clusterServices = config.extensions.clusterServices;
@@ -357,4 +494,4 @@ let
         "vms"
       ];
 in
-builtins.deepSeq (checks ++ scopeConflicts ++ metadataChecks ++ addressRegistryChecks ++ endpointRegistryChecks ++ nameTypeRegistryChecks) config
+builtins.deepSeq (checks ++ scopeConflicts ++ metadataChecks ++ addressRegistryChecks ++ networkDeclarationChecks ++ endpointTypeRegistryChecks ++ endpointRegistryChecks ++ nameTypeRegistryChecks) config

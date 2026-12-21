@@ -22,6 +22,15 @@ let
         default = "";
       };
 
+      placements = mkOption {
+        description = ''
+          Where this address type may be declared: inside a network membership
+          ("network") and/or under a standalone address-type root ("standalone").
+        '';
+        type = lib.types.listOf (lib.types.enum [ "network" "standalone" ]);
+        default = [ "network" "standalone" ];
+      };
+
       declarationOptions = mkOption {
         description = ''
           Optional options that providers of this type can reuse on address
@@ -29,6 +38,15 @@ let
         '';
         type = attrsOf optionTreeValueWorkaround;
         default = { };
+      };
+
+      networkLinkedFields = mkOption {
+        description = ''
+          Declaration/resolved fields supplied by a network type in network
+          placements instead of by the address declaration.
+        '';
+        type = lib.types.listOf str;
+        default = [ ];
       };
 
       resolvedOptions = mkOption {

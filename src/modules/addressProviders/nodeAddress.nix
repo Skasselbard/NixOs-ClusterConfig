@@ -1,7 +1,5 @@
 # Cluster-scope alias for one concrete address on a machine or VM.
-#
-# The input is the source node name. Machines and VMs share the node namespace;
-# the target must be concrete because aliases cannot chain.
+# The input is the source node name. Machines and VMs share the node namespace.
 { config, lib, ... }:
 
 let
@@ -13,7 +11,7 @@ let
 in
 {
   config.extensions.addressProviders.nodeAddress = {
-    type = null;
+    addressTypes = null;
 
     cluster = {
       inputOptions = { };
@@ -22,14 +20,19 @@ in
       };
 
       resolve =
-        { providerConfig, input, resolveAddress, ... }:
+        { providerConfig, input, resolveAddress, addressContexts, ... }:
         {
           addresses = lib.mapAttrs (
-            _: declaration:
+            name: declaration:
+            let
+              context = addressContexts.${name};
+            in
             resolveAddress {
               scope = "node";
               nodeName = input;
               addressName = declaration.address;
+              expectedNetwork = context.network or null;
+              expectedAddressType = context.addressType;
             }
           ) providerConfig.${input}.addresses;
         };

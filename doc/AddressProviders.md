@@ -1,9 +1,9 @@
 # Address Providers
 
-> **Status:** target design for Phase 8 of the [migration plan](NetworkModelMigrationPlan.md).
-> Address declarations move inside node network memberships for network-bound addresses or under
-> standalone `network.<addressType>` roots. Built-in address types are split into `ipv4` and
-> `ipv6`, with no family/prefix wrapper on the address. Implementation is pending Phase 8.
+> **Status:** implemented in Phase 8 of the [migration plan](NetworkModelMigrationPlan.md).
+> Address declarations live inside node network memberships for network-bound addresses or under
+> standalone `network.<addressType>` roots. Built-in address types are `ipv4` and `ipv6`, with no
+> family/prefix wrapper on the address.
 
 An **address provider** turns a declaration into addresses. Most providers also configure the
 node as a side effect: `interface` assigns a static address, `bridge` creates a bridge and adds

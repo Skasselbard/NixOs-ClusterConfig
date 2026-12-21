@@ -9,6 +9,7 @@ let
   attrsets = lib.attrsets;
 
   get = clusterlib.get;
+  targetResolver = import ./network/deploymentTarget.nix { inherit lib; };
 
   removeTypes =
     config: ((lib.attrsets.filterAttrsRecursive (attrName: attrValue: (attrName != "_type"))) config);
@@ -58,7 +59,13 @@ in
             this = clusterConfig.clusters.this.machines.this;
             machineName = this.name;
             cfg = this.deployment;
-            host = cfg.targetHost;
+            resolvedHost = targetResolver.resolve {
+              inherit clusterConfig;
+              clusterName = clusterConfig.clusters.this.name;
+              nodeName = machineName;
+              targetHost = cfg.targetHost;
+            };
+            host = if resolvedHost == null then (throw "clusterConfig: ${machineName} has no remote targetHost") else resolvedHost;
             user = if cfg ? targetUser && cfg.targetUser != null then cfg.targetUser + "@" else "";
           in
           pkgs.writeShellScriptBin "connectTo-${machineName}" "${pkgs.openssh}/bin/ssh ${user}${host} \${@:1}";

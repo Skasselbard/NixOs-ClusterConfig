@@ -1,14 +1,15 @@
 # Injects provider node modules before the first node evaluation.
 #
-# This runs as a cluster transformation because it needs the declaration tree,
-# not the resolved node configuration. A provider contributes modules only for
-# inputs the node actually declares.
+# Runs as a cluster transformation because it needs the declaration tree, not
+# the evaluated node configuration. A provider contributes modules once per
+# merged provider/input group across all node memberships and standalone roots.
 { lib, clusterlib }:
 
 let
 
   add = clusterlib.add;
   eval = clusterlib.eval;
+  placements = import ./providerPlacements.nix { inherit lib; };
 
   modulesOf =
     {
@@ -16,6 +17,7 @@ let
       nodeName,
       providerConfig,
       input,
+      addressContexts,
       modules,
     }:
     if modules == null then
@@ -27,6 +29,7 @@ let
           nodeName
           providerConfig
           input
+          addressContexts
           ;
       }
     else
@@ -41,38 +44,28 @@ in
       let
         clusterConfig = eval.clusterConfig config { inherit clusterName nodeName; };
         network = nodeConfig.network or { };
-
-        providerModules =
-          providerName:
+        groups = placements.groupPlacements {
+          inherit config clusterName;
+          scope = "node";
+          inherit nodeName;
+          network = network;
+        };
+        groupModules =
+          group:
           let
-            provider = config.extensions.addressProviders.${providerName};
-            branch = provider.node or null;
-            providerConfig = network.${providerName} or { };
-            inputs =
-              if branch == null then
-                [ ]
-              else if branch.inputOptions == null then
-                if (providerConfig.addresses or { }) == { } then
-                  [ ]
-                else
-                  [ { input = null; } ]
-              else if builtins.attrNames providerConfig == [ ] then
-                [ ]
-              else
-                map (input: { inherit input; }) (builtins.attrNames providerConfig);
+            branch = group.provider.node or null;
           in
           if branch == null then
             [ ]
           else
-            lib.concatMap (
-              inputInfo:
-              modulesOf {
-                inherit clusterConfig nodeName providerConfig;
-                inherit (inputInfo) input;
-                inherit (branch) modules;
-              }
-            ) inputs;
+            modulesOf {
+              inherit clusterConfig nodeName;
+              providerConfig = group.providerConfig;
+              input = group.input;
+              addressContexts = group.addressContexts;
+              modules = branch.modules;
+            };
       in
-      lib.concatMap providerModules (builtins.attrNames config.extensions.addressProviders)
+      lib.concatMap groupModules groups
     );
 }

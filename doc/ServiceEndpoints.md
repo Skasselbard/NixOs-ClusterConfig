@@ -1,10 +1,9 @@
 # Service Endpoints
 
-> **Status:** target design for Phase 8 of the [migration plan](NetworkModelMigrationPlan.md)
-> (built on the Phase 6 endpoint/name implementation). The target model uses typed addresses
+> **Status:** implemented in Phase 8 of the [migration plan](NetworkModelMigrationPlan.md)
+> (built on the Phase 6 endpoint/name implementation). The model uses typed addresses
 > (`ipv4`/`ipv6`, network membership), `ipFamily`, family-map targets/binds, and per-address-type
-> local validation. Implementation is pending Phase 8; this document is authoritative for that
-> phase.
+> local validation.
 
 An **endpoint** is the addressable surface a service offers. Endpoints serve several purposes:
 

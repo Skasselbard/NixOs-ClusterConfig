@@ -19,6 +19,12 @@ let
 
   endpointTypeSubmodule = submodule {
     options = {
+      addressTypes = mkOption {
+        description = "Registered address types consumed by this endpoint type.";
+        type = lib.types.listOf lib.types.str;
+        default = [ ];
+      };
+
       expose = mkOption {
         description = "How this endpoint type is registered and resolved.";
         type = submodule {

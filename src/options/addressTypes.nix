@@ -66,6 +66,12 @@ let
       default = null;
     };
 
+    network = mkOption {
+      description = "The cluster network that owns this address, or null for standalone addresses.";
+      type = nullOr str;
+      default = null;
+    };
+
     tags = mkOption {
       description = ''
         Free-form classification used by address and endpoint selectors.

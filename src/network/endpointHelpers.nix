@@ -1,6 +1,6 @@
 # Shared helpers for built-in endpoint types. Endpoint types own their target,
-# bind, and name semantics; these functions only implement the selector and
-# visibility rules documented in ServiceEndpoints.md.
+# bind, and name semantics; these functions implement typed IPv4/IPv6 address
+# selection, family-map targets/binds, and local visibility validation.
 { lib }:
 
 let
@@ -23,8 +23,19 @@ let
 
   isLocalVisibility = visibility: visibility == "loopback" || visibility == "node";
 
+  ipFamilies = [ "ipv4" "ipv6" ];
+
+  acceptedTypesFor =
+    ipFamily:
+    if ipFamily == "ipv4" then
+      [ "ipv4" ]
+    else if ipFamily == "ipv6" then
+      [ "ipv6" ]
+    else
+      ipFamilies;
+
   # Flatten the resolved address view (type -> name -> entry) into entries with
-  # their type and name attached.
+  # their concrete type and name attached.
   addressEntries =
     addresses:
     lib.concatMap (
@@ -65,35 +76,148 @@ let
 
   describeEntries = entries: if entries == [ ] then "none" else lib.concatMapStringsSep ", " (entry: entry.name) entries;
 
-  resolveAddress =
-    { addresses, selector, label }:
-    let
-      entries = addressEntries addresses;
-      selected = builtins.filter (matchesSelector selector) entries;
-    in
-    if builtins.length selected == 1 then
-      builtins.head selected
-    else if builtins.length selected == 0 then
-      throw "endpoint: ${label} selector matched no address; available addresses: ${describeEntries entries}"
-    else
-      throw "endpoint: ${label} selector matched multiple addresses: ${lib.concatMapStringsSep ", " (entry: entry.name) selected}";
+  acceptedEntries =
+    addresses: acceptedTypes: entry: builtins.elem entry.typeName acceptedTypes;
 
-  # An `ip` endpoint target must select an `ip` address; the resolved payload
-  # shape is consumed directly by targets and bind entries.
-  resolveIpAddress =
-    { addresses, selector, label }:
+  resolveIpAddressMap =
+    { addresses, selector, acceptedTypes, label }:
     let
-      entry = resolveAddress { inherit addresses selector label; };
+      allEntries = addressEntries addresses;
+      entries = builtins.filter (acceptedEntries addresses acceptedTypes) allEntries;
+      selected = builtins.filter (matchesSelector selector) entries;
+      byType = typeName: builtins.filter (entry: entry.typeName == typeName) selected;
+      resultFor =
+        typeName:
+        let
+          matches = byType typeName;
+        in
+        if matches == [ ] then null else builtins.head matches;
+      typeMatches = lib.listToAttrs (
+        map
+          (typeName: {
+            name = typeName;
+            value = byType typeName;
+          })
+          acceptedTypes
+      );
+      duplicateTypes = builtins.filter (
+        typeName: builtins.length typeMatches.${typeName} > 1
+      ) acceptedTypes;
+      otherMatches =
+        if builtins.isString selector then
+          builtins.filter (entry: entry.name == selector) allEntries
+        else
+          [ ];
+      available = builtins.filter (acceptedEntries addresses acceptedTypes) allEntries;
+      result = lib.listToAttrs (
+        map
+          (typeName: {
+            name = typeName;
+            value = resultFor typeName;
+          })
+          acceptedTypes
+      );
     in
-    if entry.typeName == "ip" then
-      entry
+    if builtins.isString selector then
+      if builtins.length selected == 1 then
+        result
+      else if builtins.length selected > 1 then
+        throw "endpoint: ${label} selector '${selector}' matched multiple addresses: ${lib.concatMapStringsSep ", " (entry: entry.name) selected}"
+      else if otherMatches != [ ] then
+        throw "endpoint: ${label} selector '${selector}' matched address of type '${(builtins.head otherMatches).typeName}', which is not accepted by the endpoint's address types (${lib.concatStringsSep ", " acceptedTypes})"
+      else
+        throw "endpoint: ${label} selector matched no address; available addresses: ${describeEntries available}"
     else
-      throw "endpoint: ${label} selector matched address '${entry.name}' of type '${entry.typeName}', but an ip endpoint requires an ip address";
+      if selected == [ ] then
+        throw "endpoint: ${label} tag selector matched no address; available addresses: ${describeEntries available}"
+      else if duplicateTypes != [ ] then
+        throw "endpoint: ${label} tag selector matched multiple addresses for type(s) ${lib.concatStringsSep ", " duplicateTypes}: ${
+          lib.concatMapStringsSep ", " (entry: entry.name) selected
+        }"
+      else
+        result;
+
+  targetAddressesMap =
+    { selectedMap, acceptedTypes }:
+    builtins.listToAttrs (
+      map
+        (typeName: {
+          name = typeName;
+          value =
+            if !(builtins.elem typeName acceptedTypes) then
+              null
+            else if selectedMap.${typeName} or null == null then
+              null
+            else
+              selectedMap.${typeName}.value;
+        })
+        ipFamilies
+    );
+
+  # Default bind for a node endpoint: the same selected target addresses,
+  # per permitted address type.
+  normalizeSelectedBind =
+    { selectedMap, acceptedTypes }:
+    let
+      familyBind =
+        typeName:
+        let
+          selected = selectedMap.${typeName} or null;
+        in
+        if selected == null then
+          null
+        else
+          { address = selected.value.address; };
+    in
+    {
+      mode = "address";
+      ipv4 = if builtins.elem "ipv4" acceptedTypes then familyBind "ipv4" else null;
+      ipv6 = if builtins.elem "ipv6" acceptedTypes then familyBind "ipv6" else null;
+    };
+
+  normalizeBind =
+    { bind, acceptedTypes }:
+    let
+      include = typeName: builtins.elem typeName acceptedTypes;
+      anyBind = typeName: if include typeName then { address = if typeName == "ipv6" then "::" else "0.0.0.0"; } else null;
+      loopbackBind = typeName: if include typeName then { address = if typeName == "ipv6" then "::1" else "127.0.0.1"; } else null;
+      addressBind =
+        typeName:
+        let
+          value = bind.${typeName} or null;
+        in
+        if !include typeName || value == null then
+          null
+        else if builtins.isAttrs value && (value.address or null) != null then
+          { inherit (value) address; }
+        else
+          throw "endpoint: resolved bind ${typeName} must be null or { address = \"...\"; }";
+    in
+    if builtins.isString bind && bind == "any" then
+      {
+        mode = "any";
+        ipv4 = anyBind "ipv4";
+        ipv6 = anyBind "ipv6";
+      }
+    else if builtins.isString bind && bind == "loopback" then
+      {
+        mode = "loopback";
+        ipv4 = loopbackBind "ipv4";
+        ipv6 = loopbackBind "ipv6";
+      }
+    else if builtins.isAttrs bind then
+      {
+        mode = "address";
+        ipv4 = addressBind "ipv4";
+        ipv6 = addressBind "ipv6";
+      }
+    else
+      throw "endpoint: resolved bind must be \"any\", \"loopback\", or a resolved address map";
 
   resolveBind =
-    { addresses, bind, label }:
+    { addresses, bind, acceptedTypes, label }:
     if bind == "any" || bind == "loopback" then
-      bind
+      normalizeBind { inherit bind acceptedTypes; }
     else if builtins.isAttrs bind then
       let
         unknown = builtins.filter (name: name != "address" && name != "tags") (builtins.attrNames bind);
@@ -109,39 +233,95 @@ let
       else if !hasAddress && !hasTags then
         throw "endpoint: ${label} bind must set exactly one of address or tags"
       else
-        (resolveIpAddress {
-          inherit addresses selector;
-          label = "${label} bind";
-        }).value
+        let
+          selectedMap = resolveIpAddressMap {
+            inherit addresses selector acceptedTypes;
+            label = "${label} bind";
+          };
+        in
+        normalizeSelectedBind { inherit selectedMap acceptedTypes; }
     else
       throw "endpoint: ${label} bind must be \"any\", \"loopback\", or an address selector";
 
-  # Normalize a resolved bind selection into the listener view service
-  # implementations consume. "any" and "loopback" are declaration sentinels;
-  # each family gets its literal bind address. Explicit addresses keep only
-  # their address payload, not routing prefixes.
-  normalizeBind =
-    bind:
-    if builtins.isString bind && bind == "any" then
-      {
-        mode = "any";
-        ipv4 = { address = "0.0.0.0"; };
-        ipv6 = { address = "::"; };
-      }
-    else if builtins.isString bind && bind == "loopback" then
-      {
-        mode = "loopback";
-        ipv4 = { address = "127.0.0.1"; };
-        ipv6 = { address = "::1"; };
-      }
-    else if builtins.isAttrs bind then
-      {
-        mode = "address";
-        ipv4 = if (bind.ipv4 or null) != null then { inherit (bind.ipv4) address; } else null;
-        ipv6 = if (bind.ipv6 or null) != null then { inherit (bind.ipv6) address; } else null;
-      }
+  targetVisibilityOf =
+    { selectedMap, acceptedTypes, label }:
+    let
+      visibilities = lib.concatMap (
+        typeName:
+        let
+          selected = selectedMap.${typeName} or null;
+        in
+        if selected == null then [ ] else [ (selected.value.intents.visibility or "cluster") ]
+      ) acceptedTypes;
+    in
+    if visibilities == [ ] then
+      throw "endpoint: ${label} selected no target addresses"
     else
-      throw "endpoint: resolved bind must be \"any\", \"loopback\", or a resolved address";
+      minVisibilityOf visibilities;
+
+  validateLocalBind =
+    { endpointName, nodeName, targetMap, bindMap, acceptedTypes }:
+    let
+      targets = lib.concatMap (
+        typeName:
+        let
+          target = targetMap.${typeName} or null;
+        in
+        if target == null then
+          [ ]
+        else
+          [
+            {
+              inherit typeName target;
+              visibility = target.intents.visibility or "cluster";
+            }
+          ]
+      ) acceptedTypes;
+      localFlags = map (entry: isLocalVisibility entry.visibility) targets;
+      mixed = builtins.any (flag: flag) localFlags && builtins.any (flag: !flag) localFlags;
+      checkOne =
+        entry:
+        let
+          bindValue = bindMap.${entry.typeName} or null;
+          loopbackAddress = if entry.typeName == "ipv6" then "::1" else "127.0.0.1";
+        in
+        if bindValue == null then
+          throw "endpoint: ip endpoint '${endpointName}' on node '${nodeName}' targets a ${entry.typeName} address and must provide a ${entry.typeName} bind"
+        else if entry.visibility == "loopback" then
+          if bindValue.address == loopbackAddress then
+            true
+          else
+            throw "endpoint: ip endpoint '${endpointName}' on node '${nodeName}' targets a loopback ${entry.typeName} address and must bind the loopback ${entry.typeName} address"
+        else if entry.visibility == "node" then
+          if bindValue.address == entry.target.address then
+            true
+          else
+            throw "endpoint: ip endpoint '${endpointName}' on node '${nodeName}' targets a node ${entry.typeName} address and must bind the same address"
+        else
+          true;
+    in
+    if targets == [ ] then
+      throw "endpoint: ip endpoint '${endpointName}' on node '${nodeName}' has no target addresses"
+    else if mixed then
+      throw "endpoint: ip endpoint '${endpointName}' on node '${nodeName}' mixes local (loopback/node) and non-local target address visibility; select one visibility or declare separate endpoints"
+    else
+      map checkOne targets;
+
+  flattenTargetAddresses =
+    target:
+    if builtins.isAttrs target && builtins.isAttrs (target.addresses or null) then
+      lib.concatMap (
+        typeName:
+        let
+          address = target.addresses.${typeName} or null;
+        in
+        if address == null then
+          [ ]
+        else
+          [ (address // { addressType = typeName; }) ]
+      ) (builtins.attrNames target.addresses)
+    else
+      [ ];
 
   dnsLabelPattern = "[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?";
 
@@ -207,19 +387,25 @@ let
 in
 {
   inherit
+    acceptedTypesFor
     addressEntries
     canonicalName
     dnsNames
+    flattenTargetAddresses
+    ipFamilies
     isLocalVisibility
     matchesSelector
     minVisibility
     minVisibilityOf
     normalizeBind
-    resolveAddress
+    normalizeSelectedBind
     resolveBind
-    resolveIpAddress
+    resolveIpAddressMap
+    targetAddressesMap
     targetName
+    targetVisibilityOf
     validateDnsName
+    validateLocalBind
     visibilityOrder
     ;
 }

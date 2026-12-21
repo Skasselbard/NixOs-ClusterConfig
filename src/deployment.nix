@@ -15,6 +15,34 @@ let
   colmena = flakeInputs.colmena;
   nixos-generators = flakeInputs.nixos-generators;
 
+  targetResolver = import ./network/deploymentTarget.nix { inherit lib; };
+
+  targetHostOption = lib.mkOption {
+    description = ''
+      SSH target for deployment: null (disabled), a literal hostname/IP, or a
+      node-scope address selector { address = "name"; } / { tags = [...]; }.
+    '';
+    type = lib.types.nullOr (
+      lib.types.either lib.types.str (
+        lib.types.submodule {
+          options = {
+            address = lib.mkOption {
+              description = "Node address name to use as the deployment target.";
+              type = lib.types.nullOr lib.types.str;
+              default = null;
+            };
+            tags = lib.mkOption {
+              description = "Tags selecting exactly one node address as the deployment target.";
+              type = lib.types.nullOr (lib.types.listOf lib.types.str);
+              default = null;
+            };
+          };
+        }
+      )
+    );
+    default = null;
+  };
+
 in
 
 let
@@ -224,10 +252,11 @@ in
           # import colmena deployment options
           (colmenaOptions.deploymentOptions {
             inherit lib;
-            name = "{hostname}";
+            name = "unset";
           }).options.deployment
           # overwrite colmena defaults
           {
+            targetHost = targetHostOption;
             extraFiles = lib.mkOption {
               type = lib.types.attrsOf (
                 lib.types.submodule {
@@ -279,12 +308,18 @@ in
             configName = "${clusterConfig.clusters.this.name}-${nodeName}";
             cfg = this.deployment;
             host =
-              if cfg.targetHost == null then
+              let
+                resolved = targetResolver.resolve {
+                  inherit clusterConfig;
+                  clusterName = clusterConfig.clusters.this.name;
+                  inherit nodeName;
+                  targetHost = cfg.targetHost;
+                };
+              in
+              if resolved == null then
                 throw "clusterConfig: ${configName} has no remote targetHost"
-              else if cfg.targetHost == "{hostname}" then
-                nodeName
               else
-                cfg.targetHost;
+                resolved;
             user = lib.optionalString (cfg.targetUser != null) "${cfg.targetUser}@";
             port = lib.optionalString (
               cfg.targetPort != null
@@ -305,12 +340,18 @@ in
             nodeName = this.name;
             cfg = this.deployment;
             host =
-              if cfg.targetHost == null then
+              let
+                resolved = targetResolver.resolve {
+                  inherit clusterConfig;
+                  clusterName = clusterConfig.clusters.this.name;
+                  inherit nodeName;
+                  targetHost = cfg.targetHost;
+                };
+              in
+              if resolved == null then
                 throw "clusterConfig: ${nodeName} has no remote targetHost"
-              else if cfg.targetHost == "{hostname}" then
-                nodeName
               else
-                cfg.targetHost;
+                resolved;
             user = lib.optionalString (cfg.targetUser != null) "${cfg.targetUser}@";
             port = lib.optionalString (cfg.targetPort != null) "-p ${toString cfg.targetPort}";
           in

@@ -3,21 +3,25 @@
 
 let
   ip = clusterlib.network.ip;
+  uniqueListOfStrings = (lib.types.listOf lib.types.str) // {
+    merge = loc: defs: lib.unique ((lib.types.listOf lib.types.str).merge loc defs);
+  };
 in
 {
   config.extensions.addressProviders.bridge = {
-    type = "ip";
+    addressTypes = [ "ipv4" "ipv6" ];
+    requiresPrefix = true;
 
     node = {
       inputOptions = {
         members = lib.mkOption {
           description = "Interfaces enslaved to this bridge.";
-          type = lib.types.listOf lib.types.str;
+          type = uniqueListOfStrings;
           default = [ ];
         };
       };
 
-      addressOptions = config.extensions.addressTypes.ip.declarationOptions;
+      addressOptions = { };
 
       modules =
         { providerConfig, input, ... }:

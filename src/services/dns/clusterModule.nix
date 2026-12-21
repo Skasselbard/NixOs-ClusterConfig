@@ -38,6 +38,10 @@ in
       };
     };
 
-    names.provide.dns = { entry, ... }: entry.addresses != [ ];
+    names.provide.dns = { entry, ... }:
+      lib.any (
+        address:
+        (address.addressType or null) == "ipv4" || (address.addressType or null) == "ipv6"
+      ) (entry.addresses or [ ]);
   };
 }

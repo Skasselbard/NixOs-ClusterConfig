@@ -1,14 +1,14 @@
 # VRRP participation and cluster VIPs.
 #
-# Keepalived is the complex built-in provider: cluster VIPs are declared at
-# cluster scope, while participating nodes realize the same input as a NixOS
-# keepalived instance. The callbacks keep the normal provider shapes; raw node
-# declarations are read through the module-level `config.domain` escape hatch
-# because the resolved address view is intentionally declaration-free.
+# Cluster VIP declarations live in cluster network declarations or standalone
+# cluster address-type roots. Node participation lives in matching node network
+# memberships or standalone node roots. Inputs with the same name merge across
+# placements, while each VIP keeps its network-derived or explicit prefix.
 { config, lib, clusterlib, ... }:
 
 let
   ip = clusterlib.network.ip;
+  placements = import ../../network/providerPlacements.nix { inherit lib; };
   mkOption = lib.mkOption;
 
   str = lib.types.str;
@@ -24,43 +24,99 @@ let
   clusterDefinition =
     clusterName:
     config.domain.clusters.${clusterName}
-      or (throw "keepalived: cluster '${clusterName}' does not exist");
+    or (throw "keepalived: cluster '${clusterName}' does not exist");
 
-  clusterNetwork = clusterName: (clusterDefinition clusterName).network or { };
-  clusterKeepalived = clusterName: (clusterNetwork clusterName).keepalived or { };
-
-  nodeNetworks =
-    clusterName:
+  nodeDefinitions = clusterName:
     let
       cluster = clusterDefinition clusterName;
     in
-    lib.mapAttrs (_: node: node.network or { }) ((cluster.machines or { }) // (cluster.vms or { }));
+    (cluster.machines or { }) // (cluster.vms or { });
 
-  sortedNodeNames = clusterName: sortedNames (builtins.attrNames (nodeNetworks clusterName));
+  groupsFor =
+    { clusterName, scope, nodeName ? null, network }:
+    lib.filter (
+      group: group.providerName == "keepalived"
+    ) (placements.groupPlacements {
+      inherit config clusterName scope nodeName network;
+    });
 
-  participates =
-    clusterName: input: nodeName:
+  clusterGroupsFor =
+    clusterName:
     let
-      network = (nodeNetworks clusterName).${nodeName};
+      clusterNetwork = (clusterDefinition clusterName).network or { };
     in
-    (network.keepalived or { }) ? ${input};
+    builtins.listToAttrs (
+      map (group: { name = group.input; value = group; }) (
+        lib.filter (group: group.input != null) (groupsFor {
+          inherit clusterName;
+          scope = "cluster";
+          network = clusterNetwork;
+        })
+      )
+    );
 
-  participants = clusterName: input: lib.filter (participates clusterName input) (sortedNodeNames clusterName);
+  nodeGroupsForNode =
+    clusterName: nodeName:
+    let
+      nodeNetwork = (nodeDefinitions clusterName).${nodeName}.network or { };
+    in
+    builtins.listToAttrs (
+      map (group: { name = group.input; value = group; }) (
+        lib.filter (group: group.input != null) (groupsFor {
+          inherit clusterName nodeName;
+          scope = "node";
+          network = nodeNetwork;
+        })
+      )
+    );
+
+  nodeGroupMaps = clusterName:
+    lib.mapAttrs (_: _: true) (nodeDefinitions clusterName) // { };
+
+  participantData =
+    { clusterName, input }:
+    let
+      nodes = nodeDefinitions clusterName;
+      entries = lib.concatMap (
+        nodeName:
+        let
+          groups = nodeGroupsForNode clusterName nodeName;
+        in
+        if groups ? ${input} then
+          [ { inherit nodeName; group = groups.${input}; } ]
+        else
+          [ ]
+      ) (sortedNames (builtins.attrNames nodes));
+    in
+    entries;
+
+  participants = clusterName: input: map (entry: entry.nodeName) (participantData { inherit clusterName input; });
+
+  participantInputFor =
+    { clusterName, input, nodeName }:
+    let
+      groups = nodeGroupsForNode clusterName nodeName;
+    in
+    if groups ? ${input} then
+      groups.${input}.mergedInput
+    else
+      throw "keepalived.${input}: node '${nodeName}' is not a participant";
 
   # Explicit priorities are reserved; omitted participants get free values in
-  # descending order. The same sorted node list is used on every node, so the
-  # assignment is deterministic without relying on Nix attribute order.
+  # descending order. The same sorted node list is used on every node.
   priorityMapFor =
     clusterName: input:
     let
       names = participants clusterName input;
-      explicit =
-        name:
-        let
-          network = (nodeNetworks clusterName).${name};
-        in
-        network.keepalived.${input}.priority or null;
-      explicitMap = lib.listToAttrs (map (name: { inherit name; value = explicit name; }) names);
+      explicitMap = lib.listToAttrs (
+        map (
+          name:
+          {
+            name = name;
+            value = (participantInputFor { inherit clusterName input; nodeName = name; }).priority or null;
+          }
+        ) names
+      );
       explicitValues = lib.filter (value: value != null) (lib.attrValues explicitMap);
       duplicateValues = lib.filter (
         value: builtins.length (lib.filter (other: other == value) explicitValues) > 1
@@ -83,16 +139,19 @@ let
         ++ lib.imap0 (index: name: { inherit name; value = builtins.elemAt free index; }) omitted
       );
 
-  # VRRP IDs are an instance property shared by every participant, so they are
-  # declared and assigned at cluster scope. Explicit IDs are reserved and the
-  # remaining inputs get the lowest free value, sorted by input name.
   virtualRouterIdMapFor =
     clusterName:
     let
-      declarations = clusterKeepalived clusterName;
+      declarations = clusterGroupsFor clusterName;
       inputs = sortedNames (builtins.attrNames declarations);
       explicitMap = lib.listToAttrs (
-        map (input: { name = input; value = declarations.${input}.virtualRouterId or null; }) inputs
+        map (
+          input:
+          {
+            name = input;
+            value = declarations.${input}.mergedInput.virtualRouterId or null;
+          }
+        ) inputs
       );
       explicitValues = lib.filter (value: value != null) (lib.attrValues explicitMap);
       duplicateValues = lib.filter (
@@ -121,38 +180,26 @@ let
     in
     ids.${input} or (throw "keepalived.${input}: no virtualRouterId could be assigned");
 
-  clusterInputFor =
+  clusterGroupFor =
     clusterName: input:
     let
-      declarations = clusterKeepalived clusterName;
+      groups = clusterGroupsFor clusterName;
     in
-    declarations.${input} or (throw "keepalived.${input}: no matching cluster keepalived input in cluster '${clusterName}'");
+    groups.${input}
+    or (throw "keepalived.${input}: no matching cluster keepalived input in cluster '${clusterName}'");
 
   vipAddresses =
     addresses:
     lib.concatMap (
       address:
-      lib.concatMap (
-        family:
-        let
-          value = address.${family} or null;
-        in
-        if value == null then
-          [ ]
-        else
-          [
-            {
-              addr = "${value.address}/${toString value.prefixLength}";
-            }
-          ]
-      ) [ "ipv4" "ipv6" ]
+      if (address.address or null) == null || (address.prefixLength or null) == null then
+        [ ]
+      else
+        [ { addr = "${address.address}/${toString address.prefixLength}"; } ]
     ) (lib.attrValues addresses);
 
   extraConfigFor =
-    clusterName: input: nodeConfig:
-    let
-      clusterInput = clusterInputFor clusterName input;
-    in
+    { clusterInput, nodeConfig }:
     lib.concatStringsSep "\n" (
       [ "advert_int ${toString clusterInput.advertInterval}" ]
       ++ lib.optional (clusterInput.authPass != null) ''
@@ -166,14 +213,17 @@ let
     );
 
   nodeModuleFor =
-    { clusterConfig, nodeName, providerConfig, input }:
+    { clusterConfig, nodeName, providerConfig, input, ... }:
     let
       clusterName = clusterConfig.clusters.this.name or (throw "keepalived: clusterConfig has no clusters.this.name");
-      clusterInput = clusterInputFor clusterName input;
+      clusterGroup = clusterGroupFor clusterName input;
+      clusterInput = clusterGroup.mergedInput;
       nodeConfig = providerConfig.${input};
       priorities = priorityMapFor clusterName input;
       priority = priorities.${nodeName} or (throw "keepalived.${input}: node '${nodeName}' is not a participant");
-      addresses = clusterInput.addresses or { };
+      addresses = clusterGroup.addresses;
+      addressValues = lib.attrValues addresses;
+      missingPrefixes = builtins.filter (address: (address.prefixLength or null) == null) addressValues;
       instance =
         {
           interface = nodeConfig.interface;
@@ -189,7 +239,7 @@ let
           unicastPeers = nodeConfig.unicastPeers;
           trackScripts = nodeConfig.trackScripts;
           virtualIps = vipAddresses addresses;
-          extraConfig = extraConfigFor clusterName input nodeConfig;
+          extraConfig = extraConfigFor { inherit clusterInput nodeConfig; };
         }
         // lib.optionalAttrs (nodeConfig.state != null) { state = nodeConfig.state; };
     in
@@ -197,6 +247,8 @@ let
       throw "keepalived.${input}: node '${nodeName}' requires a non-empty interface"
     else if addresses == { } then
       throw "keepalived.${input}: cluster scope requires at least one VIP address"
+    else if missingPrefixes != [ ] then
+      throw "keepalived.${input}: VIP address '${builtins.head missingPrefixes}.address' requires prefixLength (network-derived or explicit)"
     else
       [
         {
@@ -330,7 +382,8 @@ let
 in
 {
   config.extensions.addressProviders.keepalived = {
-    type = "ip";
+    addressTypes = [ "ipv4" "ipv6" ];
+    requiresPrefix = true;
 
     node = {
       inputOptions = inputOptions;
@@ -347,7 +400,7 @@ in
 
     cluster = {
       inputOptions = clusterInputOptions;
-      addressOptions = config.extensions.addressTypes.ip.declarationOptions;
+      addressOptions = { };
       resolve = clusterResolve;
     };
   };

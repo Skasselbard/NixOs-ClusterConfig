@@ -1,6 +1,6 @@
 # Routes
 
-> **Status:** target design for Phase 8 of the [migration plan](NetworkModelMigrationPlan.md).
+> **Status:** implemented in Phase 8 of the [migration plan](NetworkModelMigrationPlan.md).
 > Routes are a **network-type property**, not a framework-global `network.routes` concept. The
 > built-in `subnet` network type owns gateways and routes; the framework retains a reusable
 > route-realization engine and a low-level node `hostRoutes` escape hatch. This design supersedes

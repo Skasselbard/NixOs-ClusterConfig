@@ -1,9 +1,8 @@
 # Cluster Networks and Network Types
 
-> **Status:** target design for Phase 8 of the [migration plan](NetworkModelMigrationPlan.md).
+> **Status:** implemented in Phase 8 of the [migration plan](NetworkModelMigrationPlan.md).
 > The network-type/subnet model below replaces the Phase 7 minimal `network.networks`
-> prefix-set model and the framework-global route model. Implementation is pending Phase 8;
-> this document is the authoritative target for that implementation.
+> prefix-set model and the framework-global route model; this document remains authoritative.
 
 A **cluster network** is a named network environment shared by nodes. Network declarations are
 registered extension types under `extensions.networkTypes`; the built-in network type is

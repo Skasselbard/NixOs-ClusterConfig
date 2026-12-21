@@ -17,9 +17,13 @@ let
     address:
     if builtins.isString address then
       [ address ]
+    else if
+      (address.addressType or null) == "ipv4"
+      || (address.addressType or null) == "ipv6"
+    then
+      lib.optional (builtins.isString (address.address or null)) address.address
     else
-      lib.optional ((address.ipv4 or null) != null) address.ipv4.address
-      ++ lib.optional ((address.ipv6 or null) != null) address.ipv6.address;
+      [ ];
 
   nameLines =
     name:

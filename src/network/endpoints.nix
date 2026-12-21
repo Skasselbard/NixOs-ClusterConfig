@@ -145,7 +145,16 @@ let
     targets:
     lib.concatMap (
       target:
-      if builtins.isAttrs target && target ? address then [ target.address ] else [ ]
+      if builtins.isAttrs target && builtins.isAttrs (target.addresses or null) then
+        lib.concatMap (
+          typeName:
+          let
+            address = target.addresses.${typeName} or null;
+          in
+          if address == null then [ ] else [ (address // { addressType = typeName; }) ]
+        ) (builtins.attrNames target.addresses)
+      else
+        [ ]
     ) targets;
 
   resolveEndpoint =

@@ -5,20 +5,8 @@ let
   cidr = clusterlib.network.cidr;
 
   addressOptions = {
-    family = lib.mkOption {
-      description = "The address family to infer. Inferred from cidr when omitted.";
-      type = lib.types.nullOr (lib.types.enum [ "ipv4" "ipv6" ]);
-      default = null;
-    };
-
-    cidr = lib.mkOption {
-      description = "Restrict candidates to addresses inside this CIDR.";
-      type = lib.types.nullOr lib.types.str;
-      default = null;
-    };
-
     index = lib.mkOption {
-      description = "Zero-based tiebreaker after family and CIDR filtering.";
+      description = "Zero-based tiebreaker after network address-type/CIDR filtering.";
       type = lib.types.nullOr lib.types.int;
       default = null;
     };
@@ -36,7 +24,7 @@ let
 in
 {
   config.extensions.addressProviders.inference = {
-    type = "ip";
+    addressTypes = [ "ipv4" "ipv6" ];
 
     node = {
       inputOptions = { };
@@ -49,6 +37,7 @@ in
           nodeConfig,
           providerConfig,
           input,
+          addressContexts,
           ...
         }:
         let
@@ -62,18 +51,18 @@ in
           resolveOne =
             name: address:
             let
-              parsedCidr = if address.cidr == null then null else cidr.parse address.cidr;
-              family =
-                if address.family != null then
-                  address.family
-                else if parsedCidr != null then
-                  parsedCidr.family
-                else
-                  throw "inference.${input}.addresses.${name}: family is required when cidr is omitted";
+              context = addressContexts.${name};
+              network = context.network or null;
+              addressType = context.addressType;
+              networkDefinition = context.networkDefinition or null;
+              parsedCidr =
+                if networkDefinition == null then null
+                else cidr.parse networkDefinition.cidr;
               familyMismatch =
-                parsedCidr != null && address.family != null && address.family != parsedCidr.family;
+                parsedCidr != null
+                && ((if parsedCidr.family == "ipv6" then "ipv6" else "ipv4") != addressType);
               interfaceAddresses =
-                if family == "ipv4" then
+                if addressType == "ipv4" then
                   interface.ipv4.addresses or [ ]
                 else
                   interface.ipv6.addresses or [ ];
@@ -81,18 +70,22 @@ in
                 if parsedCidr == null then
                   interfaceAddresses
                 else
-                  builtins.filter (candidate: cidr.contains parsedCidr family candidate.address) interfaceAddresses;
+                  builtins.filter (
+                    candidate: cidr.contains parsedCidr parsedCidr.family candidate.address
+                  ) interfaceAddresses;
               dhcp = interface.useDHCP or null;
               effectiveDhcp = if dhcp == null then nodeConfig.networking.useDHCP or false else dhcp;
               scopeText =
-                if address.cidr == null then
-                  "${family}"
+                if network == null then
+                  addressType
                 else
-                  "${family} address within ${address.cidr}";
+                  "${addressType} address within subnet '${network}' (${networkDefinition.cidr})";
               error = message: throw "inference.${input}.addresses.${name}: ${message}";
             in
-            if familyMismatch then
-              error "cidr '${address.cidr}' is ${parsedCidr.family}, but family is ${address.family}"
+            if network == null then
+              error "standalone inference is not supported; declare inference inside a network membership"
+            else if familyMismatch then
+              error "network address type '${addressType}' does not match cidr '${networkDefinition.cidr}'"
             else if candidates == [ ] then
               error (
                 "expected exactly one ${scopeText}, found none"
@@ -105,40 +98,20 @@ in
                 let
                   selected = builtins.elemAt candidates address.index;
                 in
-                if family == "ipv4" then
-                  {
-                    ipv4 = {
-                      inherit (selected) address prefixLength;
-                    };
-                    ipv6 = null;
-                  }
-                else
-                  {
-                    ipv4 = null;
-                    ipv6 = {
-                      inherit (selected) address prefixLength;
-                    };
-                  }
+                {
+                  inherit (selected) address;
+                  inherit (address) prefixLength;
+                }
             else if builtins.length candidates != 1 then
               error "expected exactly one ${scopeText}, found ${toString (builtins.length candidates)}: ${formatCandidates candidates}"
             else
               let
                 selected = builtins.head candidates;
               in
-              if family == "ipv4" then
-                {
-                  ipv4 = {
-                    inherit (selected) address prefixLength;
-                  };
-                  ipv6 = null;
-                }
-              else
-                {
-                  ipv4 = null;
-                  ipv6 = {
-                    inherit (selected) address prefixLength;
-                  };
-                };
+              {
+                inherit (selected) address;
+                inherit (address) prefixLength;
+              };
         in
         {
           addresses = lib.mapAttrs resolveOne providerConfig.${input}.addresses;

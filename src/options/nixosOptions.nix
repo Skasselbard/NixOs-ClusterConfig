@@ -115,28 +115,40 @@ let
     )
   );
 
+  networkBaseOptions = {
+    addresses = mkOption {
+      description = "Addresses grouped by registered address type.";
+      type = submodule { options = addressTypeOptions; };
+      default = { };
+    };
+
+    endpoints = mkOption {
+      description = "Resolved service endpoint catalogue.";
+      type = attrsOf raw;
+      default = { };
+    };
+
+    names = mkOption {
+      description = "Resolved names grouped by registered name type.";
+      type = submodule { options = nameTypeOptions; };
+      default = { };
+    };
+
+    nameProviders = mkOption {
+      description = "Resolved name-provider views.";
+      type = attrsOf raw;
+      default = { };
+    };
+  };
+
   networkType = submodule {
-    options = {
-      addresses = mkOption {
-        description = "Addresses grouped by registered address type.";
-        type = submodule { options = addressTypeOptions; };
-        default = { };
-      };
+    options = networkBaseOptions;
+  };
 
-      endpoints = mkOption {
-        description = "Resolved service endpoint catalogue.";
-        type = attrsOf raw;
-        default = { };
-      };
-
-      names = mkOption {
-        description = "Resolved names grouped by registered name type.";
-        type = submodule { options = nameTypeOptions; };
-        default = { };
-      };
-
-      nameProviders = mkOption {
-        description = "Resolved name-provider views.";
+  clusterNetworkType = submodule {
+    options = networkBaseOptions // {
+      networks = mkOption {
+        description = "Resolved cluster networks by cluster-unique name.";
         type = attrsOf raw;
         default = { };
       };
@@ -160,7 +172,7 @@ let
 
     network = mkOption {
       description = "The resolved cluster-scope network view.";
-      type = networkType;
+      type = clusterNetworkType;
       default = { };
     };
 

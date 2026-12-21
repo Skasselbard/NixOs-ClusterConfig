@@ -189,7 +189,27 @@ let
     let
       nodeDefinition = nodeDefinitionFor { inherit config clusterName nodeName; };
       nameDeclarations = nodeDefinition.network.name or { };
-      nodeAddresses = node.network.addresses.ip or { };
+      addressView = node.network.addresses or { };
+      addressTypeNames = builtins.filter (
+        typeName:
+        let
+          typeDef = config.extensions.addressTypes.${typeName} or { };
+        in
+        (typeDef.resolvedOptions or { }) ? address
+      ) (builtins.attrNames config.extensions.addressTypes);
+      typedEntries = lib.concatMap (
+        typeName:
+        lib.mapAttrsToList (
+          name: value:
+          {
+            inherit name typeName;
+            value = value // { addressType = typeName; };
+          }
+        ) (addressView.${typeName} or { })
+      ) addressTypeNames;
+      nodeAddresses = builtins.listToAttrs (
+        map (entry: { inherit (entry) name; value = entry.value; }) typedEntries
+      );
       visibilityOf = address: address.intents.visibility or "cluster";
       eligibleAddressNames = builtins.attrNames (
         lib.filterAttrs (_: address: !(helpers.isLocalVisibility (visibilityOf address))) nodeAddresses

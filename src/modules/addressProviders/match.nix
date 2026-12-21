@@ -1,4 +1,4 @@
-# systemd-networkd match provider. It selects a device by stable hardware
+# systemd-networkd match provider. Selects a device by stable hardware
 # criteria instead of a kernel interface name.
 { config, lib, clusterlib, ... }:
 
@@ -14,7 +14,8 @@ let
 in
 {
   config.extensions.addressProviders.match = {
-    type = "ip";
+    addressTypes = [ "ipv4" "ipv6" ];
+    requiresPrefix = true;
 
     node = {
       inputOptions = {
@@ -37,7 +38,7 @@ in
         };
       };
 
-      addressOptions = config.extensions.addressTypes.ip.declarationOptions;
+      addressOptions = { };
 
       modules =
         { providerConfig, input, ... }:

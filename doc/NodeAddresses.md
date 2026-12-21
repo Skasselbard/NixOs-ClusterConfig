@@ -1,9 +1,8 @@
 # Node Addresses
 
-> **Status:** target design for Phase 8 of the [migration plan](NetworkModelMigrationPlan.md).
+> **Status:** implemented in Phase 8 of the [migration plan](NetworkModelMigrationPlan.md).
 > The single `ip` type and address-level `ipv4`/`ipv6` payload are replaced by the network-type
-> model described here and in [Cluster Networks](ClusterNetworks.md). Implementation is pending
-> Phase 8; this document is authoritative for that phase.
+> model described here and in [Cluster Networks](ClusterNetworks.md); this document is authoritative.
 
 An **address** is a named, evaluable IP or other address-type value that belongs to a node or
 cluster. It is the stable handle a [service endpoint](ServiceEndpoints.md) uses instead of

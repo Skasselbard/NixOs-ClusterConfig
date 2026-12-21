@@ -46,12 +46,12 @@ let
   addressSelector = submodule {
     options = {
       node = mkOption {
-        description = "Select one address on each serving node by name or tags.";
+        description = "Select one address per serving node by name or tags.";
         type = nullOr addressSelectorValue;
         default = null;
       };
       cluster = mkOption {
-        description = "Select one cluster address by name or tags.";
+        description = "Select addresses on cluster scope by name or tags.";
         type = nullOr addressSelectorValue;
         default = null;
       };
@@ -78,6 +78,11 @@ let
 
   sharedOptions = {
     name = nameOptionsTree;
+    ipFamily = mkOption {
+      description = "Address types accepted by this endpoint: any, ipv4, or ipv6.";
+      type = enum [ "any" "ipv4" "ipv6" ];
+      default = "any";
+    };
     protocol = mkOption {
       description = "Transport protocol.";
       type = enum [ "tcp" "udp" ];
@@ -112,67 +117,56 @@ let
     { endpoint, servingNodes, service, cluster }:
     let
       targetName = helpers.targetName { inherit cluster endpoint service; };
+      acceptedTypes = helpers.acceptedTypesFor endpoint.ipFamily;
     in
     map (
       nodeName:
       let
         node = servingNodes.${nodeName};
-        selected = helpers.resolveIpAddress {
-          addresses = node.network.addresses or { };
+        addresses = node.network.addresses or { };
+        label = "ip endpoint '${endpoint.endpointName}' on node '${nodeName}'";
+        selectedMap = helpers.resolveIpAddressMap {
+          inherit addresses acceptedTypes label;
           selector = (selectorValue endpoint).node;
-          label = "ip endpoint '${endpoint.endpointName}' on node '${nodeName}'";
         };
-        bindSource =
+        bind =
           if endpoint.bind == null then
-            selected.value
+            helpers.normalizeSelectedBind { inherit selectedMap acceptedTypes; }
           else
             helpers.resolveBind {
-              addresses = node.network.addresses or { };
+              inherit addresses acceptedTypes label;
               bind = endpoint.bind;
-              label = "ip endpoint '${endpoint.endpointName}' on node '${nodeName}'";
             };
-        bind = helpers.normalizeBind bindSource;
-        targetVisibility = selected.value.intents.visibility or "cluster";
+        targetMap = helpers.targetAddressesMap { inherit selectedMap acceptedTypes; };
+        targetVisibility = helpers.targetVisibilityOf {
+          inherit selectedMap acceptedTypes label;
+        };
+        localChecks = helpers.validateLocalBind {
+          endpointName = endpoint.endpointName;
+          inherit nodeName targetMap acceptedTypes;
+          bindMap = bind;
+        };
       in
-      {
+      builtins.deepSeq localChecks {
         inherit
           nodeName
-          selected
           bind
-          bindSource
           targetVisibility
           ;
         target = {
           node = nodeName;
-          address = selected.value;
+          addresses = targetMap;
           name = targetName;
           port = endpoint.port;
         };
       }
     ) (sortedNodeNames servingNodes);
 
-  localCheck =
-    endpoint: entry:
-    if entry.targetVisibility == "loopback" then
-      if
-        entry.bindSource == "loopback"
-        || (builtins.isAttrs entry.bindSource && (entry.bindSource.intents.visibility or "cluster") == "loopback")
-      then
-        true
-      else
-        throw "endpoint: ip endpoint '${endpoint.endpointName}' on node '${entry.nodeName}' targets a loopback address and must bind loopback"
-    else if entry.targetVisibility == "node" then
-      if entry.bindSource == entry.target.address then
-        true
-      else
-        throw "endpoint: ip endpoint '${endpoint.endpointName}' on node '${entry.nodeName}' targets a node address and must bind the same address"
-    else
-      true;
-
-
 in
 {
   config.extensions.endpointTypes.ip = {
+    addressTypes = [ "ipv4" "ipv6" ];
+
     expose = {
       options = {
         registration = { };
@@ -182,7 +176,7 @@ in
             type = addressSelector;
           };
           bind = mkOption {
-            description = "Local bind; defaults to the selected node address for node selectors.";
+            description = "Local bind; defaults to the selected node addresses for node selectors.";
             type = nullOr bindValue;
             default = null;
           };
@@ -194,6 +188,7 @@ in
         { endpoint, servingNodes, service, cluster, ... }:
         let
           selector = selectorValue endpoint;
+          acceptedTypes = helpers.acceptedTypesFor endpoint.ipFamily;
           names = {
             dns = helpers.dnsNames {
               inherit cluster endpoint service;
@@ -202,23 +197,33 @@ in
         in
         if selector.cluster != null then
           let
-            selected = helpers.resolveIpAddress {
-              addresses = cluster.network.addresses or { };
+            addresses = cluster.network.addresses or { };
+            label = "ip endpoint '${endpoint.endpointName}' cluster address";
+            selectedMap = helpers.resolveIpAddressMap {
+              inherit addresses acceptedTypes label;
               selector = selector.cluster;
-              label = "ip endpoint '${endpoint.endpointName}' cluster address";
             };
+            targetMap = helpers.targetAddressesMap { inherit selectedMap acceptedTypes; };
             bindFor =
               nodeName:
               if endpoint.bind == null then
                 throw "endpoint: ip endpoint '${endpoint.endpointName}' requires bind when address is a cluster selector"
               else
-                helpers.normalizeBind (
-                  helpers.resolveBind {
-                    addresses = servingNodes.${nodeName}.network.addresses or { };
+                let
+                  nodeAddresses = servingNodes.${nodeName}.network.addresses or { };
+                  bind = helpers.resolveBind {
+                    addresses = nodeAddresses;
                     bind = endpoint.bind;
+                    inherit acceptedTypes;
                     label = "ip endpoint '${endpoint.endpointName}' on node '${nodeName}'";
-                  }
-                );
+                  };
+                  checks = helpers.validateLocalBind {
+                    endpointName = endpoint.endpointName;
+                    inherit nodeName targetMap acceptedTypes;
+                    bindMap = bind;
+                  };
+                in
+                builtins.deepSeq checks bind;
             nodeData = builtins.listToAttrs (
               map (
                 nodeName:
@@ -229,25 +234,26 @@ in
               ) (sortedNodeNames servingNodes)
             );
             targetName = helpers.targetName { inherit cluster endpoint service; };
+            visibility = helpers.targetVisibilityOf {
+              inherit selectedMap acceptedTypes label;
+            };
           in
           {
             targets = [
               {
-                address = selected.value;
+                addresses = targetMap;
                 name = targetName;
                 port = endpoint.port;
               }
             ];
-            inherit nodeData names;
-            visibility = selected.value.intents.visibility or "cluster";
+            inherit nodeData names visibility;
           }
         else
           let
             entries = nodeEntries { inherit endpoint servingNodes service cluster; };
-            checks = map (localCheck endpoint) entries;
             visibilities = map (entry: entry.targetVisibility) entries;
           in
-          builtins.deepSeq checks {
+          {
             targets = map (entry: entry.target) entries;
             nodeData = builtins.listToAttrs (
               map (entry: {
@@ -281,4 +287,3 @@ in
     };
   };
 }
-

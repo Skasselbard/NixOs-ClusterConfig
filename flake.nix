@@ -134,10 +134,24 @@
         # resolved network view is generated from this registry.
         addressTypes = {
           default = {
-            imports = [ self.clusterConfigModules.addressTypes.ip ];
+            imports = [
+              self.clusterConfigModules.addressTypes.ipv4
+              self.clusterConfigModules.addressTypes.ipv6
+            ];
           };
 
-          ip.imports = [ "${self}/src/modules/addressTypes/ip.nix" ];
+          ipv4.imports = [ "${self}/src/modules/addressTypes/ipv4.nix" ];
+          ipv6.imports = [ "${self}/src/modules/addressTypes/ipv6.nix" ];
+        };
+
+        # Built-in network types. Network types own network declarations,
+        # memberships, validation and network-specific routes/gateways.
+        networkTypes = {
+          default = {
+            imports = [ self.clusterConfigModules.networkTypes.subnet ];
+          };
+
+          subnet.imports = [ "${self}/src/modules/networkTypes/subnet.nix" ];
         };
 
         # Built-in address providers. Import individual providers or replace
@@ -146,6 +160,7 @@
           default = {
             imports = [
               self.clusterConfigModules.addressTypes.default
+              self.clusterConfigModules.networkTypes.default
               self.clusterConfigModules.addressProviders.interface
               self.clusterConfigModules.addressProviders.match
               self.clusterConfigModules.addressProviders.bridge

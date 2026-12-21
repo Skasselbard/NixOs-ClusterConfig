@@ -6,11 +6,11 @@ let
 in
 {
   config.extensions.addressProviders.known = {
-    type = "ip";
+    addressTypes = [ "ipv4" "ipv6" ];
 
     node = {
       inputOptions = null;
-      addressOptions = config.extensions.addressTypes.ip.declarationOptions;
+      addressOptions = { };
 
       resolve =
         { providerConfig, ... }:
@@ -21,7 +21,7 @@ in
 
     cluster = {
       inputOptions = null;
-      addressOptions = config.extensions.addressTypes.ip.declarationOptions;
+      addressOptions = { };
 
       resolve =
         { providerConfig, ... }:

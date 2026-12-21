@@ -27,6 +27,15 @@ let
   keepassxc = "${pkgs.keepassxc}/bin/keepassxc-cli";
   git = "${pkgs.git}/bin/git";
   realpath = "${pkgs.coreutils}/bin/realpath";
+  targetResolver = import ../../network/deploymentTarget.nix { inherit lib; };
+
+  targetHostOf =
+    { machine, machineName, clusterName, clusterConfig }:
+    targetResolver.resolve {
+      inherit clusterConfig clusterName;
+      nodeName = machine.name or machineName;
+      targetHost = machine.deployment.targetHost or null;
+    };
 
   shellList = values: concatStringsSep " " (map escapeShellArg values);
 
@@ -250,10 +259,10 @@ let
   uniqueFiles = entries: unique (map (entry: entry.sopsFile) entries);
 
   sshTargetOf =
-    machine:
+    { machine, machineName, clusterName, clusterConfig }:
     let
       user = machine.deployment.targetUser or "root";
-      host = if machine.deployment.targetHost == "{hostname}" then machine.name else machine.deployment.targetHost;
+      host = targetHostOf { inherit machine machineName clusterName clusterConfig; };
     in
     if host == null || host == "" then
       ""
@@ -287,8 +296,8 @@ let
       };
       files = uniqueFiles entries;
       keySource = machine.deployment.secrets.keySource;
-      targetHost = if machine.deployment.targetHost == null then "" else if machine.deployment.targetHost == "{hostname}" then machineName else machine.deployment.targetHost;
-      target = sshTargetOf machine;
+      targetHost = let resolved = targetHostOf { inherit machine machineName clusterName clusterConfig; }; in if resolved == null then "" else resolved;
+      target = sshTargetOf { inherit machine machineName clusterName clusterConfig; };
       sshArgs = sshArgsOf machine;
       targetKeyFile = escapeShellArg keySource.targetKeyFile;
       expectedKeyCommand = secretLib.keySourcePublicKeyCommand keySource;
@@ -492,6 +501,7 @@ let
       machine,
       clusterName,
       machineName,
+      clusterConfig,
     }:
     let
       keySource = machine.deployment.secrets.keySource;
@@ -499,7 +509,7 @@ let
         inherit clusterName machineName;
         keepass = keySource.keepass;
       };
-      target = sshTargetOf machine;
+      target = sshTargetOf { inherit machine machineName clusterName clusterConfig; };
       sshArgs = sshArgsOf machine;
       keyFile = escapeShellArg keySource.targetKeyFile;
       installFromStdin = if target == "" then
@@ -557,7 +567,7 @@ let
       machine = secretLib.machineOf clusterConfig;
       clusterName = secretLib.clusterNameOf clusterConfig;
       service = secretLib.serviceOf clusterConfig;
-      installBody = mkInstallKeyBody { inherit machine clusterName machineName; };
+      installBody = mkInstallKeyBody { inherit machine clusterName machineName clusterConfig; };
     in
     ''
       set -euo pipefail

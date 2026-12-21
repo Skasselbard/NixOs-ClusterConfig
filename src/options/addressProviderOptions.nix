@@ -52,9 +52,32 @@ let
 
   providerSubmodule = submodule {
     options = {
-      type = mkOption {
-        description = "The registered address type produced by this provider.";
-        type = nullOr str;
+      addressTypes = mkOption {
+        description = ''
+          Registered address types this concrete provider supports. Null marks an
+          alias provider, which inherits the target address's type.
+        '';
+        type = nullOr (lib.types.listOf str);
+        default = null;
+      };
+
+      requiresPrefix = mkOption {
+        description = ''
+          Whether a standalone declaration for this provider must supply an
+          explicit prefixLength (because it configures an interface).
+        '';
+        type = lib.types.bool;
+        default = false;
+      };
+
+      mergeInput = mkOption {
+        description = ''
+          Optional provider hook called with the merged input declarations for
+          one provider/input/scope. It receives
+          { providerName, scope, input, definitions, merged, addressContexts }
+          and returns the final merged input.
+        '';
+        type = raw;
         default = null;
       };
 

@@ -1,7 +1,5 @@
-# Built-in `ip` address type: declaration/resolved payload options and the
-# closed-payload validator. Providers may reuse `declarationOptions`, but the
-# framework only calls `validate` on resolver output.
-{ lib }:
+# Single-family IP address payload options/validator shared by ipv4 and ipv6.
+{ lib, family }:
 
 let
 
@@ -9,67 +7,26 @@ let
 
   nullOr = lib.types.nullOr;
   str = lib.types.str;
-  submodule = lib.types.submodule;
 
-  familyType = submodule {
-    options = {
-      address = mkOption {
-        description = "The IP address without a prefix length.";
-        type = str;
-      };
+  width = if family == "ipv6" then 128 else 32;
 
-      prefixLength = mkOption {
-        description = "The routing prefix length.";
-        type = lib.types.ints.between 0 128;
-      };
-    };
-  };
+  cidr = import ../network/cidr.nix { inherit lib; };
 
-  ipOptions = {
-    ipv4 = mkOption {
-      description = "The IPv4 address payload.";
-      type = nullOr familyType;
-      default = null;
+  payloadOptions = {
+    address = mkOption {
+      description = "The ${family} address without a prefix length.";
+      type = str;
     };
 
-    ipv6 = mkOption {
-      description = "The IPv6 address payload.";
-      type = nullOr familyType;
+    prefixLength = mkOption {
+      description = ''
+        Standalone routing prefix length. In a network placement this field is
+        linked from the network and must not be set by the declaration.
+      '';
+      type = nullOr (lib.types.ints.between 0 width);
       default = null;
     };
   };
-
-  # Normalize one family payload. The resolver uses this validator instead of
-  # knowing the `ip` shape itself.
-  normalizeFamily =
-    familyName: value:
-    if value == null then
-      null
-    else if !(builtins.isAttrs value) then
-      throw "address payload ${familyName} must be an attribute set"
-    else
-      let
-        unknown = builtins.filter (
-          name: !(builtins.elem name [ "address" "prefixLength" ])
-        ) (builtins.attrNames value);
-      in
-      if unknown != [ ] then
-        throw "address payload ${familyName} has unknown field(s): ${lib.concatStringsSep ", " unknown}"
-      else if !(value ? address) || !(value ? prefixLength) then
-        throw "address payload ${familyName} requires address and prefixLength"
-      else if !(builtins.isString value.address) || value.address == "" then
-        throw "address payload ${familyName}.address must be a non-empty string"
-      else if !(builtins.isInt value.prefixLength) then
-        throw "address payload ${familyName}.prefixLength must be an integer"
-      else if
-        value.prefixLength < 0
-        || value.prefixLength > (if familyName == "ipv4" then 32 else 128)
-      then
-        throw "address payload ${familyName}.prefixLength is out of range"
-      else
-        {
-          inherit (value) address prefixLength;
-        };
 
   validate =
     { providerName, name, payload }:
@@ -78,21 +35,37 @@ let
     else
       let
         unknown = builtins.filter (
-          field: !(builtins.elem field [ "ipv4" "ipv6" ])
+          field: !(builtins.elem field [ "address" "prefixLength" ])
         ) (builtins.attrNames payload);
-        ipv4 = normalizeFamily "ipv4" (payload.ipv4 or null);
-        ipv6 = normalizeFamily "ipv6" (payload.ipv6 or null);
+        address = payload.address or null;
+        prefixLength = payload.prefixLength or null;
+        parsed = builtins.tryEval (
+          let
+            result = cidr.parse "${toString address}/${toString width}";
+          in
+          builtins.deepSeq result.bits result
+        );
       in
       if unknown != [ ] then
-        throw "address '${name}' from provider '${providerName}' has unknown payload field(s): ${lib.concatStringsSep ", " unknown}"
-      else if ipv4 == null && ipv6 == null then
-        throw "address '${name}' from provider '${providerName}' requires at least one of ipv4 or ipv6"
+        throw "address '${name}' from provider '${providerName}' has unknown field(s): ${lib.concatStringsSep ", " unknown}"
+      else if !(builtins.isString address) || address == "" then
+        throw "address '${name}' from provider '${providerName}' requires a non-empty ${family} address"
+      else if lib.hasInfix "/" address then
+        throw "address '${name}' from provider '${providerName}' must be a host address without a prefix; got '${address}'"
+      else if !parsed.success then
+        throw "address '${name}' from provider '${providerName}' is not a valid ${family} address: '${address}'"
+      else if prefixLength != null && !(builtins.isInt prefixLength) then
+        throw "address '${name}' from provider '${providerName}' prefixLength must be an integer or null"
+      else if prefixLength != null && (prefixLength < 0 || prefixLength > width) then
+        throw "address '${name}' from provider '${providerName}' prefixLength is out of range for ${family}"
       else
-        { inherit ipv4 ipv6; };
+        {
+          inherit address prefixLength;
+        };
 
 in
 {
-  declarationOptions = ipOptions;
-  resolvedOptions = ipOptions;
+  declarationOptions = payloadOptions;
+  resolvedOptions = payloadOptions;
   inherit validate;
 }

@@ -1,9 +1,9 @@
 # Name Providers
 
-> **Status:** target design for Phase 8 of the [migration plan](NetworkModelMigrationPlan.md),
-> built on the implemented Phase 5 name model. Addresses are now typed (`ipv4`/`ipv6`, single
-> family) and name aggregates carry typed resolved addresses; DNS emits A/AAAA accordingly.
-> Implementation is pending Phase 8. See [Cluster Networks](ClusterNetworks.md).
+> **Status:** implemented in Phase 8 of the [migration plan](NetworkModelMigrationPlan.md),
+> built on the Phase 5 name model. Addresses are typed (`ipv4`/`ipv6`, single family) and name
+> aggregates carry typed resolved addresses; DNS emits A/AAAA accordingly. See
+> [Cluster Networks](ClusterNetworks.md).
 
 Addresses answer “which IP does this node have”. Names answer “what is this thing called, and
 who makes that name resolvable”. They are separate concerns: a name may exist for a node whose

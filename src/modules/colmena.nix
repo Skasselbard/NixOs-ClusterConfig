@@ -6,21 +6,21 @@
   ...
 }:
 let
-  forEachAttrIn = clusterlib.forEachAttrIn;
   get = clusterlib.get;
+  eval = clusterlib.eval;
 
   attrsets = lib.attrsets;
 
   colmena = flakeInputs.colmena;
+  targetResolver = import ../network/deploymentTarget.nix { inherit lib; };
 
-  # Colmena options are already defined and used in the clusterConfig deployment options
-  # Hopwever, to add our own deployment options to the colmena option preset, while still be able
-  # to build the colmena attribute set, we need to filter the deployment attribute set
-  # for only the colmena options.
+  # Colmena options are already defined and used in the clusterConfig deployment
+  # options. Filter the deployment attrset to only colmena-owned options when
+  # building the hive.
   colmenaOptions =
     ((import "${colmena.outPath}/src/nix/hive/options.nix").deploymentOptions {
       inherit lib;
-      name = "{hostname}";
+      name = "unset";
     }).options.deployment;
 
   colmenaConfigFrom =
@@ -36,7 +36,31 @@ let
   deploymentTransformation =
     config:
     let
-      machines = get.machines config;
+      machineEntries = lib.concatMap (
+        clusterName:
+        let
+          cluster = config.domain.clusters.${clusterName};
+        in
+        lib.mapAttrsToList (
+          nodeName: machineConfig:
+          let
+            clusterConfig = eval.clusterConfig config { inherit clusterName nodeName; };
+            resolvedTarget = targetResolver.resolve {
+              inherit clusterConfig clusterName nodeName;
+              targetHost = machineConfig.deployment.targetHost;
+            };
+          in
+          {
+            name = "${clusterName}-${nodeName}";
+            value = {
+              deployment = (colmenaConfigFrom machineConfig.deployment) // {
+                targetHost = resolvedTarget;
+              };
+              imports = machineConfig.nixosModules;
+            };
+          }
+        ) (cluster.machines or { })
+      ) (builtins.attrNames config.domain.clusters);
     in
     attrsets.recursiveUpdate config {
 
@@ -46,19 +70,7 @@ let
 
       colmena = {
         meta.nixpkgs = pkgs;
-      }
-      // forEachAttrIn machines (
-        machineName: machineConfig: {
-          deployment = (colmenaConfigFrom machineConfig.deployment) // {
-            targetHost =
-              if machineConfig.deployment.targetHost == "{hostname}" then
-                machineConfig.nixosConfiguration.config.networking.hostName
-              else
-                machineConfig.deployment.targetHost;
-          };
-          imports = machineConfig.nixosModules;
-        }
-      );
+      } // builtins.listToAttrs machineEntries;
 
     };
 in
