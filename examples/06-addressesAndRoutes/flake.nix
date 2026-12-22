@@ -45,12 +45,18 @@
 
       # --- The service module ---
       #
-      # `apiHttpModule` is the same small HTTP-server module idea as example
-      # 05's `webModule`. Each example is standalone, so the module is repeated
-      # here with the `api` service and endpoint path. The API is served on the
-      # keepalived VIP, so the endpoint uses `bind = "any"`; the resolver
-      # normalizes that to `bind.ipv4.address = 0.0.0.0`, and VRRP decides
-      # which node owns the VIP.
+      # `apiHttpModule` is a normal NixOS module (the same idea as example
+      # 05's `webModule`). It is not the cluster service declaration itself:
+      # the service type and its endpoint schema are registered below under
+      # `extensions.clusterServices`.
+      #
+      # The module reads the *resolved* endpoint from `config.clusterConfig`.
+      # Each serving node gets its own resolved bind map. The endpoint targets
+      # a keepalived VIP, which is a virtual address managed by VRRP and can
+      # move between nodes, so the service uses `bind = "any"`. The framework
+      # normalizes that to `bind.ipv4.address = "0.0.0.0"`, letting the HTTP
+      # server listen on all IPv4 interfaces and follow the VIP when its owner
+      # changes. The module never hard-codes the address or port.
       apiHttpModule =
         { config, pkgs, ... }:
         let
@@ -78,15 +84,25 @@
       clusterConfig = clusterConfigFlake.lib.buildCluster {
 
         modules = [
+          # Framework defaults plus the simple DNS service used to publish
+          # endpoint names such as `api.example.com`.
           clusterConfigFlake.clusterConfigModules.default
           clusterConfigFlake.clusterConfigModules.simple-dns
 
+          # Register the `api` cluster service type. This is the service
+          # catalogue side: it declares the endpoints, roles, names, and
+          # ports the service offers. The cluster service instance below
+          # supplies the concrete endpoint target and role assignments.
           ({ ... }: {
             extensions.clusterServices.api = {
               defaultModule = apiHttpModule;
               roles = [ "server" ];
 
               endpoints.exposes.ip.http = {
+                # `required` and `servingRoles` control which nodes are asked
+                # to serve this endpoint. The name block derives the
+                # canonical DNS name and an alias; the service instance below
+                # points it at the keepalived VIP.
                 required = true;
                 servingRoles = [ "server" ];
                 name = {
@@ -109,44 +125,90 @@
             example = {
 
               # --- Cluster-scope network declarations ---
+              #
+              # The built-in `subnet` network type represents one L3 prefix in
+              # one address family. It is declared once at cluster scope;
+              # nodes join it by declaring a membership with the same name
+              # (`machines.vm0.network.networks.lan = ...` below).
+              #
+              # Addresses declared inside this network are network-bound:
+              # the network supplies their address type and prefix length,
+              # and providers only declare what is specific to the address.
               network.networks.subnet = {
                 lan = {
                   addressType = "ipv4";
                   cidr = "192.168.122.0/24";
 
+                  # A gateway is the next-hop router used by routes on this
+                  # subnet. It is a routing concept, not a service address:
+                  #
+                  # - `default` is a literal router IP on the LAN. It does
+                  #   not need a corresponding cluster address, and
+                  #   ClusterConfig neither configures nor health-checks the
+                  #   router.
+                  # - `backup` selects an address by tag instead. It is backed
+                  #   by `known.addresses.gateway-backup` below, showing how a
+                  #   gateway may reference an address owned by the cluster.
+                  #
+                  # `{ address = "name"; }` is also valid; literal IPs and
+                  # selectors are interchangeable wherever a gateway is
+                  # expected.
                   gateways = {
-                    default = { address = "gateway"; };
+                    default = { ip = "192.168.122.1"; };
                     backup = { tags = [ "uplink-backup" ]; };
                   };
 
+                  # Routes are declared once on the subnet and inherited by
+                  # every node that joins `lan`. The framework realizes them
+                  # through its route service rather than by setting NixOS
+                  # `networking.defaultGateway`.
                   routes = {
+                    # Primary IPv4 default route through the literal LAN
+                    # router.
                     default = {
                       destination = "0.0.0.0/0";
                       gateway = "default";
                     };
+
+                    # A second default route with a higher metric. The metric
+                    # expresses route preference, not liveness-based failover;
+                    # it does not automatically switch when a router fails.
                     default-backup = {
                       destination = "0.0.0.0/0";
                       gateway = "backup";
                       metric = 200;
                     };
+
+                    # Destination selectors can name another subnet; this
+                    # route realizes the CIDR of the `storage` network below.
                     storage = {
                       destination = { network = "storage"; };
                       gateway = "default";
                     };
                   };
 
-                  known.addresses.gateway = {
-                    address = "192.168.122.1";
-                    tags = [ "uplink" ];
-                    intents.visibility = "node";
-                  };
-
+                  # `known` is a address provider. It records a
+                  # named address in `lan` without configuring an interface.
+                  # Here it backs the tag selector used by the `backup`
+                  # gateway above. `intents.visibility` is semantic metadata
+                  # about the expected audience; it does not create firewall
+                  # rules, routes, or reachability.
                   known.addresses.gateway-backup = {
                     address = "192.168.122.2";
                     tags = [ "uplink-backup" ];
                     intents.visibility = "node";
                   };
 
+                  # keepalived runs VRRP to elect one active node for the
+                  # virtual IP `vip`. The VIP can move when a node fails, so
+                  # services bind a wildcard address instead of a fixed node
+                  # address. `authPass` is a demo VRRP shared secret;
+                  # production deployments should use a real secret.
+                  #
+                  # The VIP is a cluster address in `lan`, so any endpoint in
+                  # this network can reference `{ cluster = "vip"; }`. Nodes
+                  # opt into the VRRP instance through their `lan` membership
+                  # below (`keepalived.api = { interface = "eth0"; };`).
                   keepalived.api = {
                     authPass = "example";
                     addresses.vip = {
@@ -156,6 +218,11 @@
                   };
                 };
 
+                # A destination-only subnet: it has no members, gateways, or
+                # routes of its own. It exists so the `storage` route above
+                # can resolve `{ network = "storage"; }` to this CIDR.
+                # Network `tags` are framework metadata used by destination
+                # selectors.
                 storage = {
                   addressType = "ipv4";
                   cidr = "10.50.0.0/16";
@@ -163,8 +230,14 @@
                 };
               };
 
+              # --- Cluster service instances ---
+              #
+              # Services assign roles to nodes and configure concrete
+              # endpoints. `api` runs on every cluster machine, and every
+              # machine is eligible for the `server` role.
               services = {
 
+                # Small DNS service used to publish endpoint names.
                 dns = {
                   selectors = [ filters.clusterMachines ];
                 };
@@ -173,8 +246,10 @@
                   selectors = [ filters.clusterMachines ];
                   roles.server = [ filters.clusterMachines ];
 
-                  # The endpoint is the VIP, not a node address. `bind = "any"`
-                  # because the VIP moves between nodes.
+                  # The endpoint targets the keepalived VIP, not a fixed node
+                  # address. `bind = "any"` makes the HTTP service listen on
+                  # 0.0.0.0 so it follows the VIP to whichever node owns it
+                  # (see `apiHttpModule` above).
                   endpoints.exposes.ip.http = {
                     address = { cluster = "vip"; };
                     bind = "any";
@@ -206,6 +281,12 @@
 
               };
 
+              # --- Machines and node memberships ---
+              #
+              # A machine joins a network by declaring a block under
+              # `network.networks.<networkName>`. That block is its membership:
+              # address providers, keepalived participation, and optional
+              # route overrides all belong inside it.
               machines = {
 
                 vm0 = {
@@ -216,21 +297,40 @@
                   ];
 
                   network = {
+                    # Membership in the cluster-scope `lan` subnet.
                     networks.lan = {
+                      # Node-scoped address provider. `interface` writes
+                      # `networking.interfaces.eth0` on this machine; `lan`
+                      # supplies addressType = ipv4 and prefixLength = 24.
                       interface.eth0.addresses.primary = {
                         address = "192.168.122.200";
                       };
 
+                      # Opt this node into the cluster-scope `keepalived.api`
+                      # VRRP instance on eth0. One node owns the VIP at a time;
+                      # the others remain ready to take over.
                       keepalived.api = {
                         interface = "eth0";
                       };
                     };
 
+                    # `hostRoutes` is an advanced node-local escape hatch,
+                    # outside the subnet route model. Use subnet routes for
+                    # ordinary destinations reached through an on-link
+                    # gateway. Use hostRoutes for literal off-link next hops,
+                    # explicit devices, link-scope device-only routes, or
+                    # intentionally host-specific routing. It is node-scoped
+                    # and does not support address/tag gateway selectors.
                     hostRoutes = {
+                      # Literal on-link next hop on the LAN for a prefix managed
+                      # outside ClusterConfig.
                       lab = {
                         destination = "10.99.0.0/16";
                         via = { ip = "192.168.122.1"; };
                       };
+                      # Off-link literal next hop plus device. The framework
+                      # derives `onlink` because the next hop is outside the
+                      # subnet connected to eth0.
                       offlink = {
                         destination = "10.9.0.0/16";
                         via = {
@@ -238,6 +338,8 @@
                           device = "eth0";
                         };
                       };
+                      # Link-scope route with no next hop: the destination is
+                      # reachable directly through eth0, not through a gateway.
                       local = {
                         destination = "10.60.0.0/16";
                         via = { device = "eth0"; };
@@ -245,8 +347,14 @@
                     };
                   };
 
+                  # `deployment.targetHost` tells the deploy app where to SSH.
+                  # A selector resolves against this node's own resolved
+                  # addresses and must match exactly one IP address. This form
+                  # selects the primary address by name. Cluster/VIP addresses
+                  # and other nodes' addresses are intentionally rejected
+                  # because deployment must identify this node.
                   deployment = {
-                    targetHost = "192.168.122.200";
+                    targetHost = { address = "primary"; };
                   };
                 };
 
@@ -257,10 +365,13 @@
                     inputs.disko.nixosModules.default
                   ];
 
+                  # Same network membership and host routes as vm0; comments in
+                  # vm0 explain each part. Only the node address differs.
                   network = {
                     networks.lan = {
                       interface.eth0.addresses.primary = {
                         address = "192.168.122.201";
+                        tags = [ "deploy" ];
                       };
 
                       keepalived.api = {
@@ -287,8 +398,11 @@
                     };
                   };
 
+                  # Address selectors can also match by tag. The address above
+                  # is tagged `deploy`; this selector must resolve to exactly
+                  # one node-scope address.
                   deployment = {
-                    targetHost = "192.168.122.201";
+                    targetHost = { tags = [ "deploy" ]; };
                   };
                 };
 
@@ -299,6 +413,8 @@
                     inputs.disko.nixosModules.default
                   ];
 
+                  # Same network membership and host routes as vm0, plus one
+                  # membership-scoped route override below.
                   network = {
                     networks.lan = {
                       interface.eth0.addresses.primary = {
@@ -308,6 +424,12 @@
                       keepalived.api = {
                         interface = "eth0";
                       };
+
+                      # Membership-scoped route overrides belong here, inside
+                      # `machines.vm2.network.networks.lan.routes`, not at
+                      # `network.routes`. `null` disables the inherited
+                      # `default-backup` route on this node only.
+                      routes.default-backup = null;
                     };
 
                     hostRoutes = {
@@ -329,6 +451,9 @@
                     };
                   };
 
+                  # Literals remain useful for explicit hostnames/IPs or
+                  # external/bastion aliases. A deployment target cannot select
+                  # another node or a cluster/VIP address.
                   deployment = {
                     targetHost = "192.168.122.202";
                   };
