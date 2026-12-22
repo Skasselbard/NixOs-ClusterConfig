@@ -253,8 +253,27 @@ let
         {
           services.keepalived = {
             enable = true;
-            openFirewall = true;
+            # `services.keepalived.openFirewall` adds matching
+            # `extraStopCommands` without error suppression. NixOS runs those
+            # deletes during firewall reload, so enabling keepalived for the
+            # first time from a configuration without its rules aborts the
+            # switch with `iptables: Bad rule`. Manage the same rules here with
+            # guarded cleanup so reloads are idempotent.
+            openFirewall = false;
             vrrpInstances.${input} = instance;
+          };
+
+          networking.firewall = {
+            extraCommands = ''
+              # Allow VRRP and AH packets for keepalived.
+              ip46tables -A nixos-fw -p vrrp -m comment --comment "clusterconfig.keepalived.openFirewall" -j ACCEPT
+              ip46tables -A nixos-fw -p ah -m comment --comment "clusterconfig.keepalived.openFirewall" -j ACCEPT
+            '';
+
+            extraStopCommands = ''
+              ip46tables -D nixos-fw -p vrrp -m comment --comment "clusterconfig.keepalived.openFirewall" -j ACCEPT 2>/dev/null || true
+              ip46tables -D nixos-fw -p ah -m comment --comment "clusterconfig.keepalived.openFirewall" -j ACCEPT 2>/dev/null || true
+            '';
           };
         }
       ];

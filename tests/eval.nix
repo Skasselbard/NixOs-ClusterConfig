@@ -1222,6 +1222,7 @@ let
   phase2ClusterView = phase2ClusterConfig.clusters.lab;
   phase2NodeView = phase2ClusterConfig.clusters.this.machines.this.network.addresses;
   phase2KeepalivedConfig = phase2Cluster.nixosConfigurations.lab-cp1.config.services.keepalived;
+  phase2FirewallConfig = phase2Config.networking.firewall;
   phase3DependencyCluster = buildCluster {
     modules = [
       modules.addressProviders.default
@@ -3254,7 +3255,12 @@ in
       && phase2ClusterView.network.addresses.ipv4.vip.tags == [ "vip" ]
       && phase2ClusterView.network.addresses.ipv4.vip.address == "10.0.1.100"
       && phase2KeepalivedConfig.enable
-      && phase2KeepalivedConfig.openFirewall
+      && !phase2KeepalivedConfig.openFirewall
+      && lib.hasInfix "-p vrrp" phase2FirewallConfig.extraCommands
+      && lib.hasInfix "-p ah" phase2FirewallConfig.extraCommands
+      && lib.hasInfix "-p vrrp" phase2FirewallConfig.extraStopCommands
+      && lib.hasInfix "-p ah" phase2FirewallConfig.extraStopCommands
+      && lib.hasInfix "|| true" phase2FirewallConfig.extraStopCommands
       && phase2KeepalivedConfig.vrrpInstances.api.interface == "eth0"
       && phase2KeepalivedConfig.vrrpInstances.api.priority == 200
       && phase2KeepalivedConfig.vrrpInstances.api.virtualRouterId == 1

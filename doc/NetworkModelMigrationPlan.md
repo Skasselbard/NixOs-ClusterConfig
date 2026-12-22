@@ -505,12 +505,17 @@ All answers below were accepted by the user on 12/1/2026.
    recursive resolved address view. Node participation without a cluster VIP and a cluster
    VIP without participants are both errors.
 9. **Answer:** On participating nodes the provider writes
-   `services.keepalived.enable = true`, `services.keepalived.openFirewall = true`, and
+   `services.keepalived.enable = true`, `services.keepalived.openFirewall = false`, and
    `services.keepalived.vrrpInstances.<input>` with `interface`, `priority`,
    `virtualRouterId`, `trackInterfaces`, `noPreempt`, generated `virtualIps` entries of the
    form `{ addr = "address/prefix"; }`, and `extraConfig` containing `advert_int` and the
-   optional `authentication` block. These are NixOS realization options, not a cluster
-   service. The cluster declaration remains under `clusters.<c>.network.keepalived`.
+   optional `authentication` block. The provider instead adds the VRRP/AH firewall rules to
+   `networking.firewall.extraCommands` and matching guarded deletions to
+   `networking.firewall.extraStopCommands`, because NixOS's
+   `services.keepalived.openFirewall` deletion commands abort the first firewall reload from
+   a configuration without keepalived rules. These are NixOS realization options, not a
+   cluster service. The cluster declaration remains under
+   `clusters.<c>.network.keepalived`.
 10. **Answer:** No additional package work is needed. The Phase 1 provider-root package
     mechanism already applies to alias and complex providers; the built-in providers in
     this phase expose no packages.
@@ -548,8 +553,9 @@ All answers below were accepted by the user on 12/1/2026.
 **Status:** Phase 2 complete. `reference`, `nodeAddress`, and `keepalived` are
 registered in the default bundle. Alias resolution uses a concrete-only view and rejects
 alias-of-alias targets; external alias providers use the same null-type contract. Keepalived
-contributes `services.keepalived` with `enable` and `openFirewall` on participating nodes,
-validates participation in both directions, and assigns priorities/VRRP IDs deterministically.
+contributes `services.keepalived` with `enable` and idempotent firewall rules for VRRP/AH on
+participating nodes, validates participation in both directions, and assigns priorities/VRRP
+IDs deterministically.
 `nix flake check --no-build`, the focused Phase 2 tests, and `tests/tooling.sh` pass. The
 implementation phase found two keepalived bugs, both fixed: `listToAttrs` entries used
 `input` instead of `name`, and the failure fixture had to force a specific VRRP instance
