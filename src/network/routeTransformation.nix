@@ -220,7 +220,11 @@ in
             ];
             systemd.services.clusterconfig-routes = {
               description = "ClusterConfig static routes";
-              wantedBy = [ "network.target" ];
+              # `network.target` has RefuseManualStart=yes, so a new unit
+              # wanted only by it is not started by `nixos-rebuild switch`.
+              # multi-user.target is manually startable and still pulls this
+              # unit in before network.target through the ordering below.
+              wantedBy = [ "multi-user.target" ];
               after = [ "network-pre.target" ];
               before = [ "network.target" ];
               unitConfig.ConditionCapability = "CAP_NET_ADMIN";

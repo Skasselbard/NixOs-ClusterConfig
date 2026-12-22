@@ -1496,9 +1496,11 @@ against the per-interface address units, so it can run before the address exists
 **Reasoning:**
 
 - Verified ordering in the built system: `clusterconfig-routes` has `after = [ network-pre.target ]`
-  and `wantedBy = [ network.target ]`; `network-addresses-eth0` has
+  and `before = [ network.target ]`; `network-addresses-eth0` has
   `after = [ network-pre.target sys-subsystem-net-devices-eth0.device ]`. The route unit does not
-  order against the address unit.
+  order against the address unit. The original `wantedBy = [ network.target ]` was later changed
+  to `multi-user.target` by D84 because `network.target` refuses manual starts and therefore did
+  not pull a newly enabled route unit in during `nixos-rebuild switch`.
 - Verified in a network namespace: with no address configured, `ip route get 192.168.122.1` returns
   `Network is unreachable`, the gate saw no ` via ` and passed, and the apply failed with
   `Nexthop has invalid gateway`. The route was never installed.
@@ -1972,3 +1974,27 @@ options (`address`, `prefixLength`).
 - Standalone inference without `cidr` considers every evaluated interface address of the
   concrete family; ambiguity is still an error unless `index` is supplied.
 - CIDR family mismatch against the framework-supplied address type is an error.
+
+## D84: The route unit is wanted by `multi-user.target`
+
+**Decision:** `clusterconfig-routes.service` uses `wantedBy = [ "multi-user.target" ]` while
+keeping `after = [ "network-pre.target" ]` and `before = [ "network.target" ]`.
+
+**Context:** `network.target` has `RefuseManualStart=yes`. `switch-to-configuration` skips
+active targets that refuse manual starts, so a newly enabled unit wanted only by
+`network.target` was not started during `nixos-rebuild switch`. The unit remained inactive until
+the next boot, leaving the node without its declared routes.
+
+**Reasoning:**
+
+- `multi-user.target` is manually startable, so `switch-to-configuration` starts it and pulls in
+  newly enabled dependencies such as the route unit.
+- Keeping `before = [ "network.target" ]` preserves the boot ordering that lets the route
+  readiness gate run before network services need the routes.
+- The route unit still runs after `network-pre.target`, matching the original boot contract.
+
+**Consequences:**
+
+- Newly declared routes are realized immediately on `nixos-rebuild switch`, not only after a
+  reboot.
+- Boot ordering is unchanged.

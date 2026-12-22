@@ -15,7 +15,7 @@ here the default route is a subnet route owned by the `lan` network.
   - vm0: `192.168.122.200`
   - vm1: `192.168.122.201`
   - vm2: `192.168.122.202`
-- One network interface per VM on the libvirt default NAT network (`virbr0`).
+- An `eth0` interface per VM on the libvirt default NAT network (`virbr0`).
 - Host NAT, so the VMs can download packages during deployment. See the
   [Simple Cluster example](../01-simpleCluster/readme.md#host-nat).
 - The test SSH private key added to your SSH agent:
@@ -212,6 +212,40 @@ The service is therefore ready on every node and serves traffic when a node
 owns the VIP. keepalived moves the address; it does not proxy or forward the
 API traffic itself.
 
+## Node names and `/etc/hosts`
+
+The `simple-dns` service in this example turns the cluster's managed names into
+`networking.extraHosts`, so every node gets static `/etc/hosts` entries for:
+
+- each node's canonical FQDN, such as `vm2.example.com`;
+- each node's declared short alias (`vm0`, `vm1`, `vm2`) from
+  `network.name.dns.aliases`; and
+- endpoint names, such as canonical `api.example.com` and alias `api.internal`.
+
+A typical snippet on `vm0` is:
+
+```text
+127.0.0.1 localhost
+::1 localhost
+127.0.0.2 vm0.example.com vm0
+192.168.122.100 api.example.com
+192.168.122.100 api.internal
+192.168.122.200 vm0
+192.168.122.200 vm0.example.com
+192.168.122.201 vm1
+192.168.122.201 vm1.example.com
+192.168.122.202 vm2
+192.168.122.202 vm2.example.com
+```
+
+The `127.0.0.2` line is NixOS's local hostname entry. Because the `files` NSS
+source runs before DNS, `getent hosts vm2` or `ping vm2` resolves from
+`/etc/hosts` to `192.168.122.202` even when another NIC has a DHCP lease and the
+DHCP DNS server also knows the machine by its short name. Without the alias,
+bare `vm2` would fall through to DNS and could resolve to that DHCP address
+instead. Short node aliases are opt-in; the flake declares them with
+`network.name.dns.aliases = [ "vmN" ]`.
+
 ## Routes
 
 Routes are owned by the subnet network type. A route declaration has a
@@ -247,6 +281,13 @@ The `lan` routes from the earlier snippet (`default`, `default-backup`, and
 `storage`) are inherited by vm0, vm1, and vm2 because each joins `lan`. The
 framework realizes them through a generated systemd oneshot and marks them with
 its private `proto` value; it does not set NixOS `networking.defaultGateway`.
+
+The `proto 240` marker also isolates the framework's routes from other routing
+sources. For example, a DHCP lease on another NIC may add a `proto dhcp` default
+route with a higher metric. The framework flushes only `proto 240`, so those
+routes survive, while `ip -4 route show proto 240` shows only the routes declared
+here. Because the framework primary default route has metric `0` and the backup
+has metric `200`, both take precedence over a DHCP fallback at metric `1003`.
 
 ### Overriding routes on one node
 
@@ -390,24 +431,58 @@ its primary address `deploy` and selects it by tag, and vm2 keeps a literal.
 
 ## Test
 
-Verify the routes, the VIP, and the API:
+Verify the framework routes, default routes, VIP ownership, short names, and
+API:
 
 ```bash
 # The framework-owned routes on vm0
-ssh root@192.168.122.200 "ip route show proto 240"
+ssh root@192.168.122.200 "ip -4 route show proto 240"
 
-# The default route is framework-owned, not a NixOS gateway
-ssh root@192.168.122.200 "ip route show default"
+# The framework default routes only (proto 240)
+ssh root@192.168.122.200 "ip -4 route show default proto 240"
 
 # The VIP is owned by exactly one node
-ssh root@192.168.122.200 "ip -4 addr show eth0 | grep 192.168.122.100"
-ssh root@192.168.122.201 "ip -4 addr show eth0 | grep 192.168.122.100"
+ssh root@192.168.122.200 "ip -4 addr show eth0 | grep 192.168.122.100 || echo 'vm0 does not own the VIP'"
+ssh root@192.168.122.201 "ip -4 addr show eth0 | grep 192.168.122.100 || echo 'vm1 does not own the VIP'"
+ssh root@192.168.122.202 "ip -4 addr show eth0 | grep 192.168.122.100 || echo 'vm2 does not own the VIP'"
+
+# Short node name resolves through /etc/hosts
+ssh root@192.168.122.200 "getent hosts vm2"
 
 # The API answers on its endpoint name
-ssh root@192.168.122.202 "curl -sS -o /dev/null -w '%{http_code}\\n' http://api.example.com:8443/"
+ssh root@192.168.122.202 "curl -sS -o /dev/null -w '%{http_code}\n' http://api.example.com:8443/"
 ```
 
-Or run all tests: `bash test.sh`
+Expected results:
+
+- The first command prints the two default routes plus four non-default routes:
+
+  ```text
+  default via 192.168.122.1 dev eth0
+  default via 192.168.122.2 dev eth0 metric 200
+  10.9.0.0/16 via 203.0.113.9 dev eth0 onlink
+  10.50.0.0/16 via 192.168.122.1 dev eth0
+  10.60.0.0/16 dev eth0 scope link
+  10.99.0.0/16 via 192.168.122.1 dev eth0
+  ```
+
+  Because the command filters by `proto 240`, every shown line is
+  framework-owned; `iproute2` omits the matching `proto` field from the output.
+  The exact order and optional `scope link` wording can vary by `iproute2`
+  version.
+
+- The second command prints only the two framework default routes shown above.
+  Without the filter, `ip -4 route show default` shows those lines with
+  `proto 240` and may also show a `proto dhcp` route with a higher metric such
+  as `1003` if another NIC uses DHCP; that is foreign state and is intentionally
+  not managed by this example.
+- Exactly one of the three VIP commands prints an `inet 192.168.122.100/24`
+  line. The others print `does not own the VIP`; keepalived elects one owner and
+  moves the VIP on failover.
+- `getent hosts vm2` prints `192.168.122.202 vm2`.
+- The curl command prints `200`.
+
+Or run all tests with readable output and assertions: `bash test.sh`
 
 ## What's Next
 

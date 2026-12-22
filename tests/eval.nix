@@ -3489,6 +3489,19 @@ in
         membershipOverrides.routes.default = { metric = 300; };
       }) "node"
       == [ "  if ip route replace 0.0.0.0/0 via 192.168.122.1 metric 300 proto 240; then" ];
+    routeUnitStartsOnSwitch =
+      let
+        unit =
+          (routeSubnetCluster {
+            routes.default = {
+              destination = "0.0.0.0/0";
+              gateway = "default";
+            };
+          }).nixosConfigurations.lab-node.config.systemd.services.clusterconfig-routes;
+      in
+      builtins.elem "multi-user.target" unit.wantedBy
+      && builtins.elem "network.target" unit.before
+      && builtins.elem "network-pre.target" unit.after;
 
     routeRejectsBothGatewayAndNexthops = failedRoute (routeSubnetCluster {
       routes.bad = {

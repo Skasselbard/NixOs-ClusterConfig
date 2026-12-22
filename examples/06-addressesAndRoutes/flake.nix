@@ -297,6 +297,11 @@
                   ];
 
                   network = {
+                    # Publish the short node name in /etc/hosts in addition to
+                    # the canonical `<node>.example.com` name. The files NSS
+                    # source wins over DNS for short names such as `vm2`.
+                    name.dns.aliases = [ "vm0" ];
+
                     # Membership in the cluster-scope `lan` subnet.
                     networks.lan = {
                       # Node-scoped address provider. `interface` writes
@@ -366,8 +371,11 @@
                   ];
 
                   # Same network membership and host routes as vm0; comments in
-                  # vm0 explain each part. Only the node address differs.
+                  # vm0 explain each part. Only the node address and short-name
+                  # alias differ.
                   network = {
+                    name.dns.aliases = [ "vm1" ];
+
                     networks.lan = {
                       interface.eth0.addresses.primary = {
                         address = "192.168.122.201";
@@ -416,6 +424,8 @@
                   # Same network membership and host routes as vm0, plus one
                   # membership-scoped route override below.
                   network = {
+                    name.dns.aliases = [ "vm2" ];
+
                     networks.lan = {
                       interface.eth0.addresses.primary = {
                         address = "192.168.122.202";

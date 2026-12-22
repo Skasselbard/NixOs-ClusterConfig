@@ -36,8 +36,9 @@ resolves them per node. Other network types may omit routes or define their own 
 
 The framework supplies the reusable **route-realization engine**:
 
-- a systemd oneshot (`Type = oneshot`, `RemainAfterExit = true`, ordered like
-  `networking.localCommands`),
+- a systemd oneshot (`Type = oneshot`, `RemainAfterExit = true`) wanted by
+  `multi-user.target` and ordered after `network-pre.target` and before
+  `network.target`, so it starts both on boot and when newly added by `nixos-rebuild switch`,
 - a private `proto` ownership marker and scoped pre-flush,
 - an on-link/device readiness gate with bounded retries,
 - independent per-route application with collection of failures,
